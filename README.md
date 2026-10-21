@@ -68,3 +68,15 @@ Windows 发布构建不弹控制台。macOS 的菜单栏图标由 Slint 的状�
 脚本会做 release 构建、跑一遍 `--check`，再把单个程序放进 `dist/`。Linux 和 macOS 是 `.tar.gz`，Windows 是 `.zip`。包没有签名，也没有安装向导。
 
 推送 `v*` 标签，或在 GitHub Actions 里手动运行 Package，会打出三个包：Linux x86_64、macOS Apple 芯片（aarch64）、Windows x86_64。标签推送还会把这些包挂到对应的 GitHub Release。
+
+### 安装包和发布
+
+在 GitHub Actions 里手动运行 **Release**，可以直接对当前分支打出各平台的安装包，并创建对应的 GitHub Release（自动建 `vX.Y.Z` 标签，指向触发时的提交；标签已存在会提前报错）：
+
+- Windows：`reminder-desktop-<版本>-windows-x86_64-setup.exe`，NSIS 安装程序，装到用户目录，不需要管理员权限
+- macOS：`reminder-desktop-<版本>-macos-aarch64.dmg`，打开后把「桌面提醒」拖进 Applications
+- Linux：`reminder-desktop_<版本>_amd64.deb`，`sudo apt install ./reminder-desktop_<版本>_amd64.deb` 安装，依赖自动补齐
+
+版本号可以在运行时填，留空则取 `app/Cargo.toml` 里的 `version`（发新版前先递增它）。三个打包脚本也可以在本机单独跑：`packaging/linux-deb.sh`、`packaging/macos-dmg.sh`（仅 macOS）、`packaging/windows-installer.sh`（仅 Windows 的 Git Bash）。安装包没有签名：Windows 的 SmartScreen 选「仍要运行」，macOS 首次打开在「访达」里右键 → 打开。
+
+macOS 的 `.icns` 图标由 `app/assets/icon-128.png` 缩放生成，换成 1024x1024 的源图会更清晰。
