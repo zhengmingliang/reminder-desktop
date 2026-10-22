@@ -36,6 +36,8 @@ pub struct Notice {
     pub priority_label: String,
     pub priority_kind: String,
     pub urgent: bool,
+    /// 还能稍后几次：None 表示不限；Some(0) 表示已经用完，弹窗不再给稍后。
+    pub snooze_left: Option<u32>,
 }
 
 pub struct Player {
@@ -235,7 +237,8 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
         id: reminder.id.clone(),
         title: reminder.title.clone(),
         body: reminder.body.clone(),
-        when_text: format!("计划时间 {when}"),
+        // 前缀由界面加（「计划时间 {when-text}」），这里只给时间本身，避免重复。
+        when_text: when,
         note,
         sound_enabled: reminder.sound_enabled,
         sound_path: reminder.sound_path.clone().unwrap_or_default(),
@@ -253,6 +256,7 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
         priority_label: reminder.priority.label().to_string(),
         priority_kind: priority_kind(reminder.priority),
         urgent: reminder.priority.breaks_dnd(),
+        snooze_left: reminder.snooze_remaining(),
     }
 }
 
@@ -262,7 +266,7 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         id: reminder.id.clone(),
         title: reminder.title.clone(),
         body: reminder.body.clone(),
-        when_text: format!("计划时间 {when}"),
+        when_text: when,
         note: format!(
             "这是提前提醒，到点（约 {} 分钟后）还会再响一次。",
             hit.early_minutes
@@ -278,6 +282,7 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         priority_label: reminder.priority.label().to_string(),
         priority_kind: priority_kind(reminder.priority),
         urgent: reminder.priority.breaks_dnd(),
+        snooze_left: reminder.snooze_remaining(),
     }
 }
 

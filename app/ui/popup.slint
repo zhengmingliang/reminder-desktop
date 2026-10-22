@@ -1,8 +1,9 @@
-// 提醒弹窗：440 × 540，标题栏 32 + 3px 主色条 + 内容 + 64px 底栏，照设计稿 V2 弹窗页。
+// 提醒弹窗：440 × 584，标题栏 32 + 3px 主色条 + 内容 + 64px 底栏，照设计稿 V2 弹窗页。
+// 比设计稿高的部分是「自定义稍后时长」那一行；稍后次数用完时这块收成一行提示，窗口回到 400。
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, NamedIcon } from "widgets.slint";
+import { Btn, Field, NamedIcon } from "widgets.slint";
 
 // 稍后提醒 chip：40 高、圆角 6，右上角数字键帽。
 component SnoozeChip inherits Rectangle {
@@ -48,7 +49,10 @@ export component PopupWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     width: 440px;
-    height: 540px;
+    // 稍后区块多了自定义输入行，默认高度相应加高。
+    // 次数用完时那块收成一行提示，内容不需要原来那么高，窗口跟着矮一截，
+    // 否则底部会留一块空白。
+    height: root.snooze-blocked ? 400px : 584px;
     background: Theme.surface;
     default-font-family: root.ui-font;
 
@@ -70,17 +74,31 @@ export component PopupWindow inherits Window {
     // 重要度：urgent / high 会替换顶部主色条并在标题前加一枚标记。
     in-out property <string> priority-kind: "normal";
     in-out property <string> priority-text: "";
+    // 还能稍后几次：空串表示不限；有值时显示成「还能稍后 N 次」。
+    in-out property <string> snooze-left: "";
+    // 已经把稍后次数用完：隐藏整块稍后提醒，只留「知道了」。
+    in-out property <bool> snooze-blocked: false;
+    // 「自定义…」里默认填好的分钟数，来自设置里的全局默认值。
+    in-out property <string> custom-minutes: "10";
+    in-out property <string> custom-error: "";
 
     callback dismiss();
     callback open-main();
     callback snooze(int);
     callback snooze-tomorrow();
+    // 自定义时长：传入输入框里的文本，由 Rust 侧解析成分钟数（支持 1h / 2d / 45）。
+    callback snooze-custom(string);
     callback show-next();
 
     FocusScope {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            if (root.snooze-blocked) {
+                if (event.text == Key.Return) { root.dismiss(); return accept; }
+                if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                return reject;
+            }
             if (event.text == "1") { root.snooze(5); return accept; }
             if (event.text == "2") { root.snooze(15); return accept; }
             if (event.text == "3") { root.snooze(30); return accept; }
@@ -336,16 +354,44 @@ export component PopupWindow inherits Window {
                         wrap: word-wrap;
                     }
 
-                    VerticalLayout {
+                    // 稍后次数用完：整块换成一句说明，只留「知道了」。
+                    if root.snooze-blocked : Rectangle {
+                        height: 44px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.warn-line;
+                        background: Theme.warn-bg;
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            alignment: center;
+                            Text {
+                                text: "这条提醒的稍后次数已经用完，点「知道了」结束。";
+                                font-size: 12px;
+                                color: Theme.warn-text;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    if !root.snooze-blocked : VerticalLayout {
                         spacing: 8px;
                         HorizontalLayout {
                             height: 18px;
-                            spacing: 16px;
+                            spacing: 10px;
                             Text {
                                 text: "稍后提醒";
                                 font-size: 13px;
                                 font-weight: 600;
                                 color: Theme.text;
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
+                            }
+                            // 有次数上限时把这些话放在标题旁边，用户一眼知道还能拖几次。
+                            if root.snooze-left != "" : Text {
+                                text: root.snooze-left;
+                                font-size: 12px;
+                                color: Theme.warn-text;
                                 vertical-alignment: center;
                                 horizontal-stretch: 0;
                             }
@@ -394,6 +440,51 @@ export component PopupWindow inherits Window {
                                 mono-family: root.mono-font;
                                 fired(m) => { root.snooze(m); }
                             }
+                        }
+
+                        // 自定义时长：45、1h、2d 都认；回车由输入框冒泡给 FocusScope 处理不了，
+                        // 所以这里点「稍后」按钮或按数字键 5 聚焦后输入再点按钮。
+                        HorizontalLayout {
+                            height: 32px;
+                            spacing: 8px;
+                            custom-field := Field {
+                                horizontal-stretch: 1;
+                                field-height: 32px;
+                                font-size: 13px;
+                                mono: true;
+                                mono-family: root.mono-font;
+                                placeholder: "自定义，例如 45、1h、2d";
+                                invalid: root.custom-error != "";
+                                text <=> root.custom-minutes;
+                                edited(t) => { root.custom-error = ""; }
+                            }
+                            Rectangle {
+                                height: 32px;
+                                width: 56px;
+                                horizontal-stretch: 0;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: custom-area.has-hover ? Theme.pri-text : Theme.line2;
+                                background: custom-area.has-hover ? Theme.hover : Theme.surface;
+                                Text {
+                                    text: "稍后";
+                                    font-size: 13px;
+                                    font-weight: 500;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                                custom-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.snooze-custom(root.custom-minutes); }
+                                }
+                            }
+                        }
+                        if root.custom-error != "" : Text {
+                            text: root.custom-error;
+                            font-size: 11px;
+                            color: Theme.danger;
+                            wrap: word-wrap;
                         }
 
                         HorizontalLayout {

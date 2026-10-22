@@ -658,6 +658,9 @@ export component MainWindow inherits Window {
     in-out property <string> tag-error: "";
     // 重要度：0 低 / 1 普通 / 2 重要 / 3 紧急。
     in-out property <int> form-priority: 1;
+    // 最多稍后几次：空字符串表示不限。
+    in-out property <string> form-max-snooze: "";
+    in-out property <string> max-snooze-error: "";
     // 当前草稿标签对应的颜色，表单里的小圆点用；没有标签时是全透明。
     in-out property <color> tag-color: #00000000;
     in-out property <bool> form-enabled: true;
@@ -729,6 +732,9 @@ export component MainWindow inherits Window {
     in-out property <bool> install-ready: false;
     // 弹窗一直没处理时的再响间隔（分钟），0 = 不再响；默认 5。
     in-out property <int> repeat-minutes: 5;
+    // 弹窗里「自定义稍后」的默认分钟数（settings.json 的 snooze_minutes）。
+    in-out property <int> snooze-default-minutes: 10;
+    in-out property <string> snooze-minutes-text: "10";
     // 全局快捷键开关与状态文案（仅 X11 会话能真正抓到键）。
     in-out property <bool> hotkey-on: true;
     in-out property <string> hotkey-status: "";
@@ -797,6 +803,7 @@ export component MainWindow inherits Window {
     callback autostart-changed(bool);
     callback theme-changed(int);
     callback repeat-changed(int);
+    callback snooze-minutes-changed(string);
     callback hotkey-changed(bool);
     callback hotkey-main-edited(string);
     callback hotkey-new-edited(string);
@@ -2146,6 +2153,54 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
                                             }
+
+                                            VerticalLayout {
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Text {
+                                                        text: "最多稍后";
+                                                        font-size: 13px;
+                                                        font-weight: 500;
+                                                        color: Theme.text2;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    Text {
+                                                        text: "（留空表示不限次数）";
+                                                        font-size: 13px;
+                                                        color: Theme.text3;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    Field {
+                                                        width: 96px;
+                                                        field-height: 32px;
+                                                        font-size: 13px;
+                                                        mono: true;
+                                                        mono-family: root.mono-font;
+                                                        invalid: root.max-snooze-error != "";
+                                                        placeholder: "不限";
+                                                        text <=> root.form-max-snooze;
+                                                        edited(t) => {
+                                                            root.dirty = true;
+                                                            root.draft-edited();
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: "次，用完弹窗只留「知道了」";
+                                                        font-size: 12px;
+                                                        color: Theme.text3;
+                                                        vertical-alignment: center;
+                                                        horizontal-stretch: 1;
+                                                    }
+                                                }
+                                                if root.max-snooze-error != "" : ErrorText {
+                                                    text: root.max-snooze-error;
+                                                }
+                                            }
                                         }
                                     }
 
@@ -3141,6 +3196,37 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Text { text: "弹窗一直没处理时，每隔一段时间再响一次"; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
+                            Rectangle { height: 1px; background: Theme.line; }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "默认稍后时长";
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Field {
+                                    width: 84px;
+                                    field-height: 30px;
+                                    font-size: 13px;
+                                    mono: true;
+                                    mono-family: root.mono-font;
+                                    text: root.snooze-minutes-text;
+                                    placeholder: "10";
+                                    edited(t) => { root.snooze-minutes-changed(t); }
+                                }
+                                Text {
+                                    text: "分钟";
+                                    font-size: 12px;
+                                    color: Theme.text3;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 0;
+                                }
+                            }
+                            Text { text: "弹窗里「自定义稍后」的初值，1-525600 分钟"; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
                             Rectangle { height: 1px; background: Theme.line; }
 
                             HorizontalLayout {

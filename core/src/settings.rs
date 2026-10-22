@@ -60,6 +60,20 @@ fn default_hotkey_new() -> String {
     crate::hotkey::default_new().text()
 }
 
+/// 弹窗里「自定义…」留空时用的默认稍后时长（分钟）。只影响界面默认值，不限制用户输入。
+pub const DEFAULT_SNOOZE_MINUTES: u32 = 10;
+pub const SNOOZE_MINUTES_MIN: u32 = 1;
+pub const SNOOZE_MINUTES_MAX: u32 = 525_600;
+
+fn default_snooze_minutes() -> u32 {
+    DEFAULT_SNOOZE_MINUTES
+}
+
+/// 默认稍后时长夹在合法范围内，设置面板输入非法时用它兜底。
+pub fn clamp_snooze_minutes(value: u32) -> u32 {
+    value.clamp(SNOOZE_MINUTES_MIN, SNOOZE_MINUTES_MAX)
+}
+
 fn default_dnd_start() -> String {
     "22:00".into()
 }
@@ -232,6 +246,9 @@ pub struct Settings {
     /// 列表排列方式：按状态分组 / 按时间分档。
     #[serde(default)]
     pub sort_mode: SortMode,
+    /// 弹窗里「自定义…」的默认稍后时长（分钟）。
+    #[serde(default = "default_snooze_minutes")]
+    pub snooze_minutes: u32,
 }
 
 impl Default for Settings {
@@ -250,6 +267,7 @@ impl Default for Settings {
             close_to_tray: true,
             trash_keep_days: DEFAULT_TRASH_KEEP_DAYS,
             sort_mode: SortMode::Status,
+            snooze_minutes: DEFAULT_SNOOZE_MINUTES,
         }
     }
 }
@@ -324,6 +342,10 @@ mod tests {
             loaded.trash_keep_days, DEFAULT_TRASH_KEEP_DAYS,
             "老设置里没有回收站保留期，应默认 30 天"
         );
+        assert_eq!(
+            loaded.snooze_minutes, DEFAULT_SNOOZE_MINUTES,
+            "老设置里没有默认稍后时长，应回到 10 分钟"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -349,6 +371,7 @@ mod tests {
                 close_to_tray: false,
                 trash_keep_days: 7,
                 sort_mode: SortMode::Time,
+                snooze_minutes: 20,
             },
         )
         .unwrap();
@@ -367,6 +390,13 @@ mod tests {
         assert!(!loaded.close_to_tray);
         assert_eq!(loaded.trash_keep_days, 7);
         assert_eq!(loaded.sort_mode, SortMode::Time);
+        assert_eq!(loaded.snooze_minutes, 20, "默认稍后时长要如实存回来");
+        assert_eq!(
+            clamp_snooze_minutes(0),
+            SNOOZE_MINUTES_MIN,
+            "低于下限要夹回 1"
+        );
+        assert_eq!(clamp_snooze_minutes(u32::MAX), SNOOZE_MINUTES_MAX);
         assert_eq!(clamp_trash_keep_days(0), 1, "低于下限要夹回 1");
         assert_eq!(
             clamp_trash_keep_days(999),

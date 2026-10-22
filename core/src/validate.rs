@@ -56,6 +56,10 @@ pub fn inspect(draft: &Draft, now: DateTime<Local>) -> Report {
         ));
     }
 
+    if let Err(message) = parse_max_snooze(&draft.max_snooze) {
+        errors.push(err("max_snooze", message));
+    }
+
     let mut preview = Vec::new();
     let mut delay_hint = String::new();
     let mut at_hint = String::new();
@@ -227,6 +231,7 @@ pub fn build_reminder(
         // 新建/编辑总是回到正常列表；恢复走 store 的 restore_deleted。
         deleted_at_ms: None,
         priority: draft.priority,
+        max_snooze: parse_max_snooze(&draft.max_snooze).expect("inspect 已通过"),
     })
 }
 
@@ -293,13 +298,29 @@ pub fn set_enabled(
     Ok(())
 }
 
+/// 稍后提醒能拖的分钟数范围。下限 1 分钟，上限沿用延迟提醒的 365 天。
+pub const SNOOZE_MIN: u32 = 1;
+pub const SNOOZE_MAX: u32 = DELAY_MAX;
+/// 次数上限的允许范围：0 表示不允许稍后，1000 已经远超日常使用。
+pub const MAX_SNOOZE_MIN: u32 = 0;
+pub const MAX_SNOOZE_MAX: u32 = 1000;
+
 pub fn arm_snooze(
     reminder: &mut Reminder,
     minutes: u32,
     now: DateTime<Local>,
 ) -> Result<(), String> {
-    if !matches!(minutes, 5 | 15 | 30 | 60) {
-        return Err("稍后提醒只支持 5 分钟、15 分钟、30 分钟或 1 小时".into());
+    if !(SNOOZE_MIN..=SNOOZE_MAX).contains(&minutes) {
+        return Err(format!(
+            "稍后提醒时长要在 {SNOOZE_MIN} 到 {SNOOZE_MAX} 分钟之间"
+        ));
+    }
+    // 次数上限优先于参数错误报出来：用户最需要知道的是「这条不能再拖了」。
+    if !reminder.can_snooze() {
+        return Err(match reminder.max_snooze {
+            Some(max) => format!("这条提醒最多稍后 {max} 次，已经用完了"),
+            None => "这条提醒不能再稍后提醒".into(),
+        });
     }
     reminder.snooze_until_ms =
         Some((now + Duration::minutes(i64::from(minutes))).timestamp_millis());
@@ -503,6 +524,24 @@ pub fn parse_cron_end(text: &str, now: DateTime<Local>) -> Result<Option<i64>, S
         return Err("结束日期必须晚于当前时间".into());
     }
     Ok(Some(local.timestamp_millis()))
+}
+
+/// 「最多稍后几次」：空表示不限；数字必须在 0..=1000 之间。
+pub fn parse_max_snooze(text: &str) -> Result<Option<u32>, String> {
+    let raw = text.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("稍后次数必须是整数".into());
+    }
+    let value: u32 = raw.parse().map_err(|_| "稍后次数太大".to_string())?;
+    if !(MAX_SNOOZE_MIN..=MAX_SNOOZE_MAX).contains(&value) {
+        return Err(format!(
+            "稍后次数要在 {MAX_SNOOZE_MIN} 到 {MAX_SNOOZE_MAX} 之间"
+        ));
+    }
+    Ok(Some(value))
 }
 
 /// Cron 的最多触发次数：空表示不限。

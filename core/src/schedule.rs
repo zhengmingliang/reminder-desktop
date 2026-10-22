@@ -857,6 +857,7 @@ mod tests {
             tag: None,
             deleted_at_ms: None,
             priority: Priority::Normal,
+            max_snooze: None,
         }
     }
 
@@ -1008,7 +1009,15 @@ mod tests {
         );
         crate::validate::arm_snooze(&mut reminder, 15, now).unwrap();
         assert!(due_reminders(&[reminder.clone()], now).is_empty());
-        assert!(crate::validate::arm_snooze(&mut reminder.clone(), 7, now).is_err());
+        // 自定义时长：任意分钟数都收，只有越界才拒绝。
+        assert!(crate::validate::arm_snooze(&mut reminder.clone(), 7, now).is_ok());
+        assert!(crate::validate::arm_snooze(&mut reminder.clone(), 0, now).is_err());
+        assert!(crate::validate::arm_snooze(
+            &mut reminder.clone(),
+            crate::validate::SNOOZE_MAX + 1,
+            now
+        )
+        .is_err());
         let later = now + Duration::minutes(15);
         let hits = due_reminders(&[reminder.clone()], later);
         assert_eq!(hits.len(), 1);
@@ -1018,6 +1027,44 @@ mod tests {
         assert!(!reminder.enabled);
         assert!(reminder.snooze_until_ms.is_none());
         assert!(due_reminders(&[reminder], later).is_empty());
+    }
+
+    /// 次数上限：拖满 max_snooze 次后不再允许稍后，且不限次数时永远可以拖。
+    #[test]
+    fn snooze_stops_at_max_snooze() {
+        let now = fixed(2026, 10, 17, 12, 0, 0);
+        let mut reminder = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(now - Duration::hours(1)),
+            },
+            false,
+            Status::Fired,
+        );
+        reminder.max_snooze = Some(2);
+        assert_eq!(reminder.snooze_remaining(), Some(2));
+        assert!(reminder.can_snooze());
+
+        crate::validate::arm_snooze(&mut reminder, 5, now).unwrap();
+        assert_eq!(reminder.snooze_count, 1);
+        assert_eq!(reminder.snooze_remaining(), Some(1));
+        crate::validate::arm_snooze(&mut reminder, 5, now).unwrap();
+        assert_eq!(reminder.snooze_remaining(), Some(0));
+        assert!(!reminder.can_snooze());
+        let error = crate::validate::arm_snooze(&mut reminder, 5, now).unwrap_err();
+        assert!(error.contains("最多稍后 2 次"), "提示要说清上限：{error}");
+
+        // 上限 0 等于完全不给稍后。
+        let mut never = reminder.clone();
+        never.max_snooze = Some(0);
+        never.snooze_count = 0;
+        assert!(!never.can_snooze());
+
+        // 不设上限时一直可以拖。
+        let mut endless = reminder.clone();
+        endless.max_snooze = None;
+        endless.snooze_count = 999;
+        assert!(endless.can_snooze());
+        assert_eq!(endless.snooze_remaining(), None);
     }
 
     #[test]

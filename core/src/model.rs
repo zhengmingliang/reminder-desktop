@@ -142,6 +142,8 @@ pub struct Draft {
     pub tag: String,
     /// 重要度。
     pub priority: Priority,
+    /// 最多能稍后提醒几次；空字符串表示不限。
+    pub max_snooze: String,
 }
 
 impl Draft {
@@ -164,6 +166,7 @@ impl Draft {
             cron_max: String::new(),
             tag: String::new(),
             priority: Priority::Normal,
+            max_snooze: String::new(),
         }
     }
 }
@@ -213,6 +216,9 @@ pub struct Reminder {
     /// 重要度：列表组内排序、弹窗置顶与勿扰突破都看它。老数据没有这个字段，按普通处理。
     #[serde(default)]
     pub priority: Priority,
+    /// 最多能稍后提醒几次。None 表示不限；到上限后弹窗只留「知道了」。
+    #[serde(default)]
+    pub max_snooze: Option<u32>,
 }
 
 impl Reminder {
@@ -285,12 +291,24 @@ impl Reminder {
             cron_max,
             tag: self.tag.clone().unwrap_or_default(),
             priority: self.priority,
+            max_snooze: self.max_snooze.map(|n| n.to_string()).unwrap_or_default(),
         }
     }
 
     /// 标签文本；没有标签是空串，界面据此决定要不要画色条。
     pub fn tag_text(&self) -> &str {
         self.tag.as_deref().unwrap_or("")
+    }
+
+    /// 还能稍后提醒几次。None 表示不限；Some(0) 表示已经拖到头，弹窗不再给稍后。
+    pub fn snooze_remaining(&self) -> Option<u32> {
+        self.max_snooze
+            .map(|max| max.saturating_sub(self.snooze_count))
+    }
+
+    /// 这条提醒现在还能不能再拖一次。
+    pub fn can_snooze(&self) -> bool {
+        self.snooze_remaining().is_none_or(|left| left > 0)
     }
 }
 

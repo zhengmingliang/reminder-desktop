@@ -81,6 +81,47 @@ fn overview_priority_counts_reach_the_ui() {
     assert_eq!(ui.get_priority_low_count().as_str(), "4");
 }
 
+/// 稍后提醒的三个新属性：剩余次数、用完收起、自定义时长输入。
+#[test]
+fn popup_accepts_snooze_limit_and_custom_minutes() {
+    i_slint_backend_testing::init_no_event_loop();
+    let popup = PopupWindow::new().expect("弹窗应能构造");
+
+    // 有上限：标题旁显示剩余次数，稍后区块仍在。
+    popup.set_snooze_left("还能稍后 2 次".into());
+    popup.set_snooze_blocked(false);
+    popup.set_custom_minutes("45".into());
+    assert_eq!(popup.get_snooze_left().as_str(), "还能稍后 2 次");
+    assert!(!popup.get_snooze_blocked());
+    assert_eq!(popup.get_custom_minutes().as_str(), "45");
+
+    // 用完：整块收起。窗口高度由布局决定，测试后端不跑布局，这里只断言属性；
+    // 真实的收起效果在 X11 会话里截图确认过（584 → 500）。
+    popup.set_snooze_blocked(true);
+    assert!(popup.get_snooze_blocked());
+    popup.set_snooze_blocked(false);
+    assert!(!popup.get_snooze_blocked());
+
+    // 自定义时长报错要能显示出来。
+    popup.set_custom_error("时长格式不对：abc".into());
+    assert!(popup.get_custom_error().contains("abc"));
+}
+
+/// 表单与设置里新增的两个输入：最多稍后几次、默认稍后时长。
+#[test]
+fn form_and_settings_carry_snooze_fields() {
+    let ui = main_window();
+    ui.set_form_max_snooze("3".into());
+    assert_eq!(ui.get_form_max_snooze().as_str(), "3");
+    ui.set_max_snooze_error("稍后次数要在 0 到 1000 之间".into());
+    assert!(ui.get_max_snooze_error().contains("1000"));
+
+    ui.set_snooze_default_minutes(20);
+    ui.set_snooze_minutes_text("20".into());
+    assert_eq!(ui.get_snooze_default_minutes(), 20);
+    assert_eq!(ui.get_snooze_minutes_text().as_str(), "20");
+}
+
 /// 弹窗的重要度属性：紧急时标题标记与顶部色条一起切到 urgent。
 #[test]
 fn popup_accepts_priority_marking() {

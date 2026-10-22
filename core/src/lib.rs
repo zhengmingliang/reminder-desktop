@@ -24,12 +24,16 @@ pub use schedule::{
     DueHit, EarlyHit, ListText, RecordEntry, SkippedHit, TimelineEntry,
 };
 pub use settings::{
-    clamp_trash_keep_days, in_quiet_hours, load_settings, save_settings, settings_path, valid_hhmm,
-    DndMode, Settings, SortMode, ThemeMode, DEFAULT_TRASH_KEEP_DAYS,
+    clamp_snooze_minutes, clamp_trash_keep_days, in_quiet_hours, load_settings, save_settings,
+    settings_path, valid_hhmm, DndMode, Settings, SortMode, ThemeMode, DEFAULT_SNOOZE_MINUTES,
+    DEFAULT_TRASH_KEEP_DAYS,
 };
 pub use store::{default_data_dir, Store};
 pub use transfer::{from_json, to_ics, to_json};
-pub use validate::{build_reminder, inspect, next_cron_times, FieldError, Report};
+pub use validate::{
+    build_reminder, inspect, next_cron_times, parse_max_snooze, FieldError, Report, MAX_SNOOZE_MAX,
+    SNOOZE_MAX, SNOOZE_MIN,
+};
 
 /// 程序版本号。界面「当前版本」与更新比较统一取它，不再各处读 `env!("CARGO_PKG_VERSION")`。
 /// 值来自 `core/Cargo.toml`；发版时 `app/Cargo.toml` 要一起改，下面的测试会拦住只改一边。

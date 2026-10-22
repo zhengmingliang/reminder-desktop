@@ -11,10 +11,11 @@ use chrono::{DateTime, Datelike, Local, Offset, Timelike};
 use reminder_core::update::{is_newer, Manifest};
 use reminder_core::validate::{arm_snooze, clear_skip, skip_next_occurrence};
 use reminder_core::{
-    check_sound_file, clamp_trash_keep_days, default_main, default_new, format_point,
-    in_quiet_hours, inspect, load_settings, millis_to_local, parse_hotkey, save_settings,
-    settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, Priority, Reminder, Report,
-    Schedule, SortMode, Status, Store, ThemeMode, DEFAULT_TRASH_KEEP_DAYS,
+    check_sound_file, clamp_snooze_minutes, clamp_trash_keep_days, default_main, default_new,
+    format_point, in_quiet_hours, inspect, load_settings, millis_to_local, parse_hotkey,
+    save_settings, settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, Priority,
+    Reminder, Report, Schedule, SortMode, Status, Store, ThemeMode, DEFAULT_SNOOZE_MINUTES,
+    DEFAULT_TRASH_KEEP_DAYS,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
@@ -134,6 +135,8 @@ struct Session {
     theme_mode: Cell<ThemeMode>,
     /// 弹窗一直没被处理时，每隔多少分钟再响一次；0 表示不再响。持久化在 settings.json。
     repeat_minutes: Cell<u32>,
+    /// 弹窗「自定义稍后」的默认分钟数，持久化在 settings.json。
+    snooze_minutes: Cell<u32>,
     /// 勿扰时段配置，持久化在 settings.json；运行期缓存，show_notices 每次读。
     dnd_enabled: Cell<bool>,
     dnd_start: RefCell<String>,
@@ -260,6 +263,8 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
     let settings = load_settings(&settings_path(&data_dir));
     ui.set_theme_mode(settings.theme.as_index());
     ui.set_repeat_minutes(i32::try_from(settings.repeat_minutes).unwrap_or(5));
+    ui.set_snooze_default_minutes(i32::try_from(settings.snooze_minutes).unwrap_or(10));
+    ui.set_snooze_minutes_text(settings.snooze_minutes.to_string().into());
     apply_theme(&ui, settings.theme);
 
     let rows = Rc::new(VecModel::<ReminderRow>::default());
@@ -302,6 +307,7 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         pending_restore: RefCell::new(None),
         theme_mode: Cell::new(settings.theme),
         repeat_minutes: Cell::new(settings.repeat_minutes),
+        snooze_minutes: Cell::new(settings.snooze_minutes),
         dnd_enabled: Cell::new(settings.dnd_enabled),
         dnd_start: RefCell::new(settings.dnd_start.clone()),
         dnd_end: RefCell::new(settings.dnd_end.clone()),
@@ -677,6 +683,10 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
         let session = session.clone();
         move |minutes| session.set_repeat_minutes(minutes)
     });
+    ui.on_snooze_minutes_changed({
+        let session = session.clone();
+        move |text| session.set_snooze_minutes(text.to_string())
+    });
     ui.on_hotkey_changed({
         let session = session.clone();
         move |on| session.set_hotkey(on)
@@ -976,6 +986,7 @@ impl Session {
         ui.set_form_tag(draft.tag.clone().into());
         ui.set_tag_color(tag_color_of(&draft.tag));
         ui.set_form_priority(draft.priority.as_index());
+        ui.set_form_max_snooze(draft.max_snooze.clone().into());
         ui.set_sound_label(sound_label(&self.sound_path.borrow()).into());
         ui.set_delete_enabled(self.loaded.borrow().is_some());
         ui.set_editor_heading(
@@ -1076,6 +1087,7 @@ impl Session {
             early_minutes: ui.get_form_early(),
             tag: ui.get_form_tag().to_string(),
             priority: Priority::from_index(ui.get_form_priority()),
+            max_snooze: ui.get_form_max_snooze().to_string(),
         }
     }
 
@@ -1852,6 +1864,30 @@ impl Session {
         if let Err(error) = save_settings(&path, &settings) {
             self.log.log("ERROR", &format!("主题设置保存失败：{error}"));
             self.toast("主题设置未能保存");
+        }
+    }
+
+    /// 设置面板里的「默认稍后时长」，只影响弹窗自定义输入框的初值。
+    /// 收到的是输入框原文：不是正整数就夹回默认值，不让非法值落盘。
+    fn set_snooze_minutes(&self, text: String) {
+        let minutes = match text.trim().parse::<u32>() {
+            Ok(value) => clamp_snooze_minutes(value),
+            Err(_) => DEFAULT_SNOOZE_MINUTES,
+        };
+        self.snooze_minutes.set(minutes);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_snooze_default_minutes(i32::try_from(minutes).unwrap_or(10));
+            // 输入被夹回或解析失败时，把输入框同步成实际生效的值。
+            ui.set_snooze_minutes_text(minutes.to_string().into());
+        }
+        let path = settings_path(&self.data_dir);
+        let mut settings = load_settings(&path);
+        settings.snooze_minutes = minutes;
+        if let Err(error) = save_settings(&path, &settings) {
+            self.log.log("ERROR", &format!("提醒设置保存失败：{error}"));
+            self.toast("提醒设置未能保存");
+        } else {
+            self.toast(&format!("弹窗里默认稍后 {minutes} 分钟"));
         }
     }
 
@@ -3043,6 +3079,7 @@ impl Session {
                 priority_label: String::new(),
                 priority_kind: "normal".into(),
                 urgent: false,
+                snooze_left: None,
             })
         } else {
             None
@@ -3111,6 +3148,16 @@ impl Session {
         popup.set_tag_color(tag_color_of(&notice.tag));
         popup.set_priority_kind(notice.priority_kind.clone().into());
         popup.set_priority_text(notice.priority_label.clone().into());
+        // 稍后次数：有上限才显示剩余，用完则整块收起、只留「知道了」。
+        popup.set_snooze_blocked(notice.snooze_left == Some(0));
+        popup.set_snooze_left(
+            match notice.snooze_left {
+                Some(left) => format!("还能稍后 {left} 次"),
+                None => String::new(),
+            }
+            .into(),
+        );
+        popup.set_custom_minutes(self.snooze_minutes.get().to_string().into());
         popup.set_kicker(if notice.snooze {
             format!("稍后提醒 · 第 {} 次", notice.snooze_count.saturating_add(1)).into()
         } else {
@@ -3146,6 +3193,26 @@ impl Session {
             move |minutes| {
                 session.apply_snooze(&reminder_id, u32::try_from(minutes).unwrap_or(0));
                 dismiss_popup(&popups, id, true);
+            }
+        });
+        popup.on_snooze_custom({
+            let session = session_for_snooze.clone();
+            let popups = popups.clone();
+            let reminder_id = reminder_id.clone();
+            let popup_weak = popup.as_weak();
+            move |text| {
+                match reminder_core::cli::parse_duration_minutes(text.as_str()) {
+                    Ok(minutes) => {
+                        session.apply_snooze(&reminder_id, minutes);
+                        dismiss_popup(&popups, id, true);
+                    }
+                    Err(error) => {
+                        // 解析不出来就原地提示，弹窗不关，让用户改完再提交。
+                        if let Some(popup) = popup_weak.upgrade() {
+                            popup.set_custom_error(error.into());
+                        }
+                    }
+                }
             }
         });
         popup.on_snooze_tomorrow({
@@ -3777,6 +3844,7 @@ impl Session {
             priority_label: reminder.priority.label().to_string(),
             priority_kind: texts.priority_kind.clone(),
             urgent: reminder.priority.breaks_dnd(),
+            snooze_left: reminder.snooze_remaining(),
         });
         ui.set_status_text("预览弹窗".into());
     }
@@ -3971,6 +4039,7 @@ fn show_report(ui: &MainWindow, report: &Report) {
     ui.set_cron_max_error(field(report, "cron_max").into());
     ui.set_sound_error(field(report, "sound").into());
     ui.set_tag_error(field(report, "tag").into());
+    ui.set_max_snooze_error(field(report, "max_snooze").into());
     ui.set_form_error(field(report, "form").into());
     ui.set_delay_hint(report.delay_hint.clone().into());
     ui.set_at_hint(report.at_hint.clone().into());
