@@ -29,6 +29,9 @@ export struct ReminderRow {
     // 标签与它的颜色：颜色由 Rust 侧按标签文本算出，同样文本永远同色。
     tag: string,
     tag-color: color,
+    // 重要度：priority-kind 取 low / normal / high / urgent，只有后两者在行上画标记。
+    priority-text: string,
+    priority-kind: string,
 }
 
 export struct TagChip {
@@ -292,6 +295,28 @@ component ReminderItem inherits Rectangle {
             }
         }
 
+        // 重要度标记：普通和低头不占位，只有「重要」「紧急」在行上标出来。
+        if !root.trash-mode && (root.item.priority-kind == "high" || root.item.priority-kind == "urgent") : Rectangle {
+            height: 20px;
+            border-radius: 10px;
+            border-width: 1px;
+            horizontal-stretch: 0;
+            background: root.item.priority-kind == "urgent" ? Theme.prio-urgent-bg : Theme.prio-high-bg;
+            border-color: root.item.priority-kind == "urgent" ? Theme.prio-urgent-line : Theme.prio-high-line;
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                alignment: center;
+                Text {
+                    text: root.item.priority-text;
+                    font-size: 11px;
+                    font-weight: 600;
+                    color: root.item.priority-kind == "urgent" ? Theme.prio-urgent : Theme.prio-high;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
         if root.trash-mode : HorizontalLayout {
             alignment: center;
             spacing: 4px;
@@ -368,6 +393,41 @@ component GroupHeader inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+    }
+}
+
+// 概览里的「按重要度」小条：左侧色点 + 名称，右侧待触发条数。
+component PriorityLine inherits Rectangle {
+    in property <string> label;
+    in property <string> count;
+    in property <color> dot;
+    height: 22px;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: center;
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.dot;
+            horizontal-stretch: 0;
+        }
+        Text {
+            text: root.label;
+            font-size: 12px;
+            color: Theme.text2;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.count;
+            font-family: "JetBrains Mono";
+            font-size: 12px;
+            font-weight: 600;
+            color: Theme.text;
+            vertical-alignment: center;
+            horizontal-stretch: 0;
+        }
     }
 }
 
@@ -596,6 +656,8 @@ export component MainWindow inherits Window {
     // 标签：随手写的分类名，留空表示不分类；颜色由 Rust 侧按文本算好。
     in-out property <string> form-tag: "";
     in-out property <string> tag-error: "";
+    // 重要度：0 低 / 1 普通 / 2 重要 / 3 紧急。
+    in-out property <int> form-priority: 1;
     // 当前草稿标签对应的颜色，表单里的小圆点用；没有标签时是全透明。
     in-out property <color> tag-color: #00000000;
     in-out property <bool> form-enabled: true;
@@ -621,6 +683,11 @@ export component MainWindow inherits Window {
     in-out property <string> form-error: "";
     in-out property <[PreviewLine]> preview-lines: [];
     in-out property <[TimelineRow]> timeline: [];
+    // 概览「按重要度」：待触发条数的四档拆分。
+    in-out property <string> priority-urgent-count: "0";
+    in-out property <string> priority-high-count: "0";
+    in-out property <string> priority-normal-count: "0";
+    in-out property <string> priority-low-count: "0";
     in-out property <string> missed-count: "0";
     // 本次运行里补发过的「错过」提醒条数，用于概览的补看入口。
     in-out property <int> missed-notices-count: 0;
@@ -1344,107 +1411,6 @@ export component MainWindow inherits Window {
                                             trash-purge(id) => { root.trash-purge(id); }
                                         }
                                     }
-                                    if root.tab-pending != "0" && !root.trash-mode : GroupHeader {
-                                        first: true;
-                                        label: "即将触发";
-                                        count: root.tab-pending;
-                                        active: root.list-filter == "pending";
-                                        clicked => {
-                                            root.list-filter = root.list-filter == "pending" ? "all" : "pending";
-                                            root.filter-changed(root.list-filter);
-                                        }
-                                    }
-                                    for row in root.rows : ReminderItem {
-                                        shown: !root.trash-mode && row.badge-kind != "fired" && row.badge-kind != "paused";
-                                        mono-family: root.mono-font;
-                                        select-mode: root.select-mode;
-                                        item: row;
-                                        picked(id) => {
-                                            root.select-reminder(id);
-                                            root.main-view = "edit";
-                                        }
-                                        check-toggled(id) => { root.check-toggled(id); }
-                                        multi-picked(id, ctrl, shift) => { root.multi-picked(id, ctrl, shift); }
-                                    }
-
-                                    if root.tab-fired != "0" && !root.trash-mode : GroupHeader {
-                                        label: "今天已触发";
-                                        count: root.tab-fired;
-                                        active: root.list-filter == "fired";
-                                        clicked => {
-                                            root.list-filter = root.list-filter == "fired" ? "all" : "fired";
-                                            root.filter-changed(root.list-filter);
-                                        }
-                                    }
-                                    for row in root.rows : ReminderItem {
-                                        shown: !root.trash-mode && row.badge-kind == "fired";
-                                        mono-family: root.mono-font;
-                                        select-mode: root.select-mode;
-                                        item: row;
-                                        picked(id) => {
-                                            root.select-reminder(id);
-                                            root.main-view = "edit";
-                                        }
-                                        check-toggled(id) => { root.check-toggled(id); }
-                                        multi-picked(id, ctrl, shift) => { root.multi-picked(id, ctrl, shift); }
-                                    }
-
-                                    if root.tab-done != "0" && !root.trash-mode : GroupHeader {
-                                        label: "今天已完成";
-                                        count: root.tab-done;
-                                        active: root.list-filter == "done";
-                                        clicked => {
-                                            root.list-filter = root.list-filter == "done" ? "all" : "done";
-                                            root.filter-changed(root.list-filter);
-                                        }
-                                    }
-                                    for row in root.rows : ReminderItem {
-                                        shown: !root.trash-mode && row.badge-kind == "done";
-                                        mono-family: root.mono-font;
-                                        select-mode: root.select-mode;
-                                        item: row;
-                                        picked(id) => {
-                                            root.select-reminder(id);
-                                            root.main-view = "edit";
-                                        }
-                                        check-toggled(id) => { root.check-toggled(id); }
-                                        multi-picked(id, ctrl, shift) => { root.multi-picked(id, ctrl, shift); }
-                                    }
-
-                                    if root.tab-paused != "0" && !root.trash-mode : GroupHeader {
-                                        label: "已停用";
-                                        count: root.tab-paused;
-                                        active: root.list-filter == "paused";
-                                        clicked => {
-                                            root.list-filter = root.list-filter == "paused" ? "all" : "paused";
-                                            root.filter-changed(root.list-filter);
-                                        }
-                                    }
-                                    for row in root.rows : ReminderItem {
-                                        shown: !root.trash-mode && row.badge-kind == "paused";
-                                        mono-family: root.mono-font;
-                                        select-mode: root.select-mode;
-                                        item: row;
-                                        picked(id) => {
-                                            root.select-reminder(id);
-                                            root.main-view = "edit";
-                                        }
-                                        check-toggled(id) => { root.check-toggled(id); }
-                                        multi-picked(id, ctrl, shift) => { root.multi-picked(id, ctrl, shift); }
-                                    }
-
-                                    // 回收站行：复选框 + 行内恢复/彻底删除，点击行只做勾选。
-                                    for row in root.rows : ReminderItem {
-                                        shown: root.trash-mode;
-                                        mono-family: root.mono-font;
-                                        trash-mode: true;
-                                        item: row;
-                                        check-toggled(id) => { root.check-toggled(id); }
-                                        multi-picked(id, ctrl, shift) => { root.multi-picked(id, ctrl, shift); }
-                                        trash-restore(id) => { root.trash-restore(id); }
-                                        trash-purge(id) => { root.trash-purge(id); }
-                                    }
-
                                     if root.rows.length == 0 : Text {
                                         height: 80px;
                                         text: root.empty-text;
@@ -1797,6 +1763,42 @@ export component MainWindow inherits Window {
                                         caption: "今天已错过";
                                         warn: true;
                                     }
+                                    // 待触发按重要度再拆一层：一眼看出积压里有多少是急事。
+                                    Card {
+                                        horizontal-stretch: 1;
+                                        VerticalLayout {
+                                            padding-left: 14px;
+                                            padding-right: 14px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "待触发 · 按重要度";
+                                                font-size: 12px;
+                                                color: Theme.text3;
+                                            }
+                                            PriorityLine {
+                                                label: "紧急";
+                                                count: root.priority-urgent-count;
+                                                dot: Theme.prio-urgent;
+                                            }
+                                            PriorityLine {
+                                                label: "重要";
+                                                count: root.priority-high-count;
+                                                dot: Theme.prio-high;
+                                            }
+                                            PriorityLine {
+                                                label: "普通";
+                                                count: root.priority-normal-count;
+                                                dot: Theme.pri;
+                                            }
+                                            PriorityLine {
+                                                label: "低";
+                                                count: root.priority-low-count;
+                                                dot: Theme.text3;
+                                            }
+                                        }
+                                    }
                                 }                                    HorizontalLayout {
                                         spacing: 16px;
                                         alignment: start;
@@ -2093,6 +2095,55 @@ export component MainWindow inherits Window {
                                                 }
                                                 if root.tag-error != "" : ErrorText {
                                                     text: root.tag-error;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Text {
+                                                        text: "重要度";
+                                                        font-size: 13px;
+                                                        font-weight: 500;
+                                                        color: Theme.text2;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    Text {
+                                                        text: "（紧急提醒可穿过勿扰时段）";
+                                                        font-size: 13px;
+                                                        color: Theme.text3;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    height: 32px;
+                                                    spacing: 8px;
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "低";
+                                                        active: root.form-priority == 0;
+                                                        clicked => { root.form-priority = 0; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "普通";
+                                                        active: root.form-priority == 1;
+                                                        clicked => { root.form-priority = 1; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "重要";
+                                                        active: root.form-priority == 2;
+                                                        clicked => { root.form-priority = 2; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "紧急";
+                                                        active: root.form-priority == 3;
+                                                        clicked => { root.form-priority = 3; root.dirty = true; root.draft-edited(); }
+                                                    }
                                                 }
                                             }
                                         }

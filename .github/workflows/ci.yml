@@ -40,9 +40,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev libasound2-dev libxkbcommon-dev libwayland-dev
 
-      # 版本号只改一边是发版时最容易漏的事，core 的单元测试会拦住。
-      - name: Test core
-        run: cargo test -p reminder-core
+      # 版本号只改一边是发版时最容易漏的事，core 的单元测试会拦住；
+      # app 侧那几项是不开窗口的界面冒烟测试，盯住 .slint 与 glue.rs 的属性对不上。
+      - name: Test
+        run: cargo test --workspace
 
       # 整个工作区都要能编过：app 的界面代码不跑单测，但编译错误必须在这一步暴露。
       - name: Check workspace

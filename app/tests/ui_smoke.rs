@@ -1,0 +1,94 @@
+//! 界面冒烟测试：不开窗口，构造主窗口与弹窗，确认 Rust 侧写入的属性真能落到界面上。
+//!
+//! 这里不追求覆盖界面布局（那要靠人工或截图），只盯住一类回归：
+//! 新增的界面属性在 `.slint` 与 `glue.rs` 之间对不上、或者被写成永远显示不出来的值时，
+//! `cargo test` 会直接报错，而不是等到用户打开界面才发现。
+
+use reminder_core::Priority;
+use slint::{Model, ModelRc, VecModel};
+
+slint::include_modules!();
+
+fn main_window() -> MainWindow {
+    i_slint_backend_testing::init_no_event_loop();
+    MainWindow::new().expect("主窗口应能构造")
+}
+
+/// 重要度表单控件：Rust 侧写入的 0..3 与界面属性一致，并能读回成同一个枚举。
+#[test]
+fn priority_form_roundtrips_through_the_ui() {
+    let ui = main_window();
+    for priority in [
+        Priority::Low,
+        Priority::Normal,
+        Priority::High,
+        Priority::Urgent,
+    ] {
+        ui.set_form_priority(priority.as_index());
+        assert_eq!(ui.get_form_priority(), priority.as_index());
+        assert_eq!(Priority::from_index(ui.get_form_priority()), priority);
+    }
+}
+
+/// 列表行的行结构必须能携带重要度与标签色，否则行模板里那两个标记永远画不出来。
+#[test]
+fn reminder_row_carries_priority_and_tag() {
+    let ui = main_window();
+    let rows = vec![ReminderRow {
+        id: "a".into(),
+        title: "交季度报表".into(),
+        summary: "Cron · 0 9 * * 1-5".into(),
+        when_text: "明天 09:00".into(),
+        fired_at_text: String::new().into(),
+        scheduled_text: String::new().into(),
+        distance_text: "11 小时后".into(),
+        badge: "循环".into(),
+        badge_kind: "recurring".into(),
+        selected: false,
+        checked: false,
+        sound_on: true,
+        is_last_in_group: true,
+        deleted_at_text: String::new().into(),
+        group: "pending".into(),
+        group_label: "即将触发".into(),
+        group_count: "1".into(),
+        group_first: true,
+        tag: "工作".into(),
+        tag_color: slint::Color::from_rgb_u8(0x2E, 0x7D, 0x74),
+        priority_text: "紧急".into(),
+        priority_kind: "urgent".into(),
+    }];
+    ui.set_rows(ModelRc::new(VecModel::from(rows)));
+    let back = ui.get_rows();
+    assert_eq!(back.row_count(), 1);
+    let row = back.row_data(0).expect("行应能读回");
+    assert_eq!(row.priority_text.as_str(), "紧急");
+    assert_eq!(row.priority_kind.as_str(), "urgent");
+    assert_eq!(row.group_label.as_str(), "即将触发");
+}
+
+/// 概览「按重要度」四档数字都要能写进去并读回来。
+#[test]
+fn overview_priority_counts_reach_the_ui() {
+    let ui = main_window();
+    ui.set_priority_urgent_count("1".into());
+    ui.set_priority_high_count("2".into());
+    ui.set_priority_normal_count("3".into());
+    ui.set_priority_low_count("4".into());
+    assert_eq!(ui.get_priority_urgent_count().as_str(), "1");
+    assert_eq!(ui.get_priority_high_count().as_str(), "2");
+    assert_eq!(ui.get_priority_normal_count().as_str(), "3");
+    assert_eq!(ui.get_priority_low_count().as_str(), "4");
+}
+
+/// 弹窗的重要度属性：紧急时标题标记与顶部色条一起切到 urgent。
+#[test]
+fn popup_accepts_priority_marking() {
+    i_slint_backend_testing::init_no_event_loop();
+    let popup = PopupWindow::new().expect("弹窗应能构造");
+    popup.set_heading("交季度报表".into());
+    popup.set_priority_kind("urgent".into());
+    popup.set_priority_text("紧急".into());
+    assert_eq!(popup.get_priority_kind().as_str(), "urgent");
+    assert_eq!(popup.get_priority_text().as_str(), "紧急");
+}

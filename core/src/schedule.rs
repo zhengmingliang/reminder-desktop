@@ -1,6 +1,6 @@
 use chrono::{DateTime, Datelike, Duration, Local, TimeZone, Timelike};
 
-use crate::model::{millis_to_local, now_ms, Reminder, Schedule, Status};
+use crate::model::{millis_to_local, now_ms, Priority, Reminder, Schedule, Status};
 use crate::validate::parse_cron;
 use croner::Cron;
 
@@ -24,6 +24,10 @@ pub struct ListText {
     pub scheduled_text: String,
     /// 相对时间（如「5 分钟后」），概览大字用；无下一次触发时为空。
     pub distance_text: String,
+    /// 重要度短标签（低 / 普通 / 重要 / 紧急），列表行与弹窗都用它。
+    pub priority: String,
+    /// 重要度类别：low / normal / high / urgent，界面据此决定要不要上色。
+    pub priority_kind: String,
 }
 
 /// 把窗口外框放到某块显示器的正中，再按已打开弹窗的序号稍微错开。
@@ -65,13 +69,26 @@ pub struct SkippedHit {
 }
 
 pub fn due_reminders(reminders: &[Reminder], now: DateTime<Local>) -> Vec<DueHit> {
-    let mut hits = Vec::new();
+    let mut hits: Vec<(Priority, i64, DueHit)> = Vec::new();
     for reminder in reminders {
         if let Some(hit) = due_one(reminder, now) {
-            hits.push(hit);
+            // 同一批到期的提醒：紧急的先弹，其次重要的，同级仍按到期先后。
+            hits.push((reminder.priority, hit.occurrence_ms, hit));
         }
     }
-    hits
+    // 稳定排序：同级同刻保持数据原本的顺序，弹窗顺序不会天天变。
+    hits.sort_by(|left, right| right.0.cmp(&left.0).then(left.1.cmp(&right.1)));
+    hits.into_iter().map(|(_, _, hit)| hit).collect()
+}
+
+/// 这批提醒里是否有「紧急」级别——勿扰时段要为它破例。
+pub fn has_urgent(reminders: &[Reminder], hits: &[DueHit]) -> bool {
+    hits.iter().any(|hit| {
+        reminders
+            .iter()
+            .find(|item| item.id == hit.id)
+            .is_some_and(|item| item.priority.breaks_dnd())
+    })
 }
 
 /// Cron 是否已结束：超过结束日期，或已触发次数达到上限。
@@ -505,6 +522,14 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
         fired_at_text,
         scheduled_text,
         distance_text,
+        priority: reminder.priority.label().to_string(),
+        priority_kind: match reminder.priority {
+            Priority::Low => "low",
+            Priority::Normal => "normal",
+            Priority::High => "high",
+            Priority::Urgent => "urgent",
+        }
+        .to_string(),
     }
 }
 
@@ -831,6 +856,7 @@ mod tests {
             acknowledged_at_ms: None,
             tag: None,
             deleted_at_ms: None,
+            priority: Priority::Normal,
         }
     }
 
@@ -1557,5 +1583,102 @@ mod tests {
             preview_ms.as_millis() < 100,
             "next_cron_times 太慢：{preview_ms:?}"
         );
+    }
+
+    /// 同一批到期：紧急先弹，其次重要，同级仍按到期先后。
+    #[test]
+    fn due_reminders_put_urgent_first() {
+        let now = fixed(2026, 10, 20, 10, 0, 0);
+        let mut low = sample(
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis() - 3_000,
+            },
+            true,
+            Status::Pending,
+        );
+        low.id = "low".into();
+        low.priority = Priority::Low;
+        let mut normal = sample(
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis() - 1_000,
+            },
+            true,
+            Status::Pending,
+        );
+        normal.id = "normal".into();
+        let mut urgent = sample(
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis() - 2_000,
+            },
+            true,
+            Status::Pending,
+        );
+        urgent.id = "urgent".into();
+        urgent.priority = Priority::Urgent;
+        let mut high_early = sample(
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis() - 5_000,
+            },
+            true,
+            Status::Pending,
+        );
+        high_early.id = "high-early".into();
+        high_early.priority = Priority::High;
+        let mut high_late = sample(
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis() - 500,
+            },
+            true,
+            Status::Pending,
+        );
+        high_late.id = "high-late".into();
+        high_late.priority = Priority::High;
+
+        let reminders = vec![low, normal, urgent, high_early, high_late];
+        let hits = due_reminders(&reminders, now);
+        let ids: Vec<&str> = hits.iter().map(|hit| hit.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec!["urgent", "high-early", "high-late", "normal", "low"],
+            "先按重要度分层；同为非紧急时 normal（-1s）比 low（-3s）晚到期，排得更靠前"
+        );
+        assert!(has_urgent(&reminders, &hits), "这批里有紧急提醒");
+        assert!(
+            !has_urgent(&reminders, &hits[1..]),
+            "去掉紧急后不应再判为紧急"
+        );
+    }
+
+    /// 低 / 普通 / 重要都不突破勿扰，只有紧急可以。
+    #[test]
+    fn only_urgent_breaks_dnd() {
+        assert!(Priority::Urgent.breaks_dnd());
+        for quiet in [Priority::Low, Priority::Normal, Priority::High] {
+            assert!(!quiet.breaks_dnd(), "{quiet:?} 不该突破勿扰");
+        }
+        assert!(Priority::Low < Priority::Normal);
+        assert!(Priority::Normal < Priority::High);
+        assert!(Priority::High < Priority::Urgent);
+    }
+
+    /// 列表文案带上重要度，界面据此上色。
+    #[test]
+    fn list_texts_expose_priority() {
+        let now = fixed(2026, 10, 20, 10, 0, 0);
+        let mut item = sample(
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis() + 60_000,
+            },
+            true,
+            Status::Pending,
+        );
+        item.priority = Priority::Urgent;
+        let text = list_texts(&item, now);
+        assert_eq!(text.priority, "紧急");
+        assert_eq!(text.priority_kind, "urgent");
+        item.priority = Priority::Normal;
+        let text = list_texts(&item, now);
+        assert_eq!(text.priority, "普通");
+        assert_eq!(text.priority_kind, "normal");
     }
 }

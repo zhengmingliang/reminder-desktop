@@ -39,6 +39,60 @@ pub enum Status {
     Recurring,
 }
 
+/// 重要度。默认 Normal，保证老数据读进来行为不变。
+/// 大小顺序有意义：Low < Normal < High < Urgent，排序与「突破勿扰」都靠它。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Priority {
+    Low,
+    #[default]
+    Normal,
+    High,
+    Urgent,
+}
+
+impl Priority {
+    /// 界面上的短标签。
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Low => "低",
+            Self::Normal => "普通",
+            Self::High => "重要",
+            Self::Urgent => "紧急",
+        }
+    }
+
+    /// 排序权重：数字越大越靠前。
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::Low => 0,
+            Self::Normal => 1,
+            Self::High => 2,
+            Self::Urgent => 3,
+        }
+    }
+
+    /// 设置界面 / 表单向 Slint 传 0/1/2/3。
+    pub fn as_index(self) -> i32 {
+        i32::from(self.rank())
+    }
+
+    /// 越界或老数据一律当普通。
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            0 => Self::Low,
+            2 => Self::High,
+            3 => Self::Urgent,
+            _ => Self::Normal,
+        }
+    }
+
+    /// 只有紧急提醒能穿过勿扰时段：企业提醒产品里这是基本行为。
+    pub fn breaks_dnd(self) -> bool {
+        self == Self::Urgent
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Delay,
@@ -86,6 +140,8 @@ pub struct Draft {
     pub cron_max: String,
     /// 标签：随手写的分类名，留空表示不分类。
     pub tag: String,
+    /// 重要度。
+    pub priority: Priority,
 }
 
 impl Draft {
@@ -107,6 +163,7 @@ impl Draft {
             cron_end: String::new(),
             cron_max: String::new(),
             tag: String::new(),
+            priority: Priority::Normal,
         }
     }
 }
@@ -153,6 +210,9 @@ pub struct Reminder {
     /// 标签：列表色条、弹窗色标与筛选都用它；None 表示不分类。
     #[serde(default)]
     pub tag: Option<String>,
+    /// 重要度：列表组内排序、弹窗置顶与勿扰突破都看它。老数据没有这个字段，按普通处理。
+    #[serde(default)]
+    pub priority: Priority,
 }
 
 impl Reminder {
@@ -224,6 +284,7 @@ impl Reminder {
             cron_end,
             cron_max,
             tag: self.tag.clone().unwrap_or_default(),
+            priority: self.priority,
         }
     }
 
@@ -287,6 +348,29 @@ mod tests {
             TAG_COLORS.contains(&tag_color("工作")),
             "颜色要取自预设配色"
         );
+    }
+
+    /// 老版本 reminders.json 没有 priority 字段，读进来应是「普通」，界面行为不变。
+    #[test]
+    fn older_reminder_without_priority_defaults_to_normal() {
+        let raw = serde_json::json!({
+            "id": "d",
+            "title": "交周报",
+            "body": "",
+            "schedule": {"kind": "at", "fire_at_ms": 1_800_000_000_000i64},
+            "sound_enabled": true,
+            "sound_path": null,
+            "enabled": true,
+            "status": "pending",
+            "created_at_ms": 0,
+            "updated_at_ms": 0,
+            "last_fired_at_ms": null,
+            "last_occurrence_ms": null
+        });
+        let reminder: Reminder = serde_json::from_value(raw).unwrap();
+        assert_eq!(reminder.priority, Priority::Normal);
+        assert_eq!(reminder.to_draft().priority, Priority::Normal);
+        assert_eq!(Priority::from_index(99), Priority::Normal, "越界值回到普通");
     }
 
     /// 老版本 reminders.json 没有 tag 字段，读进来应是不分类。

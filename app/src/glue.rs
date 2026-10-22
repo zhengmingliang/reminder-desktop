@@ -13,8 +13,8 @@ use reminder_core::validate::{arm_snooze, clear_skip, skip_next_occurrence};
 use reminder_core::{
     check_sound_file, clamp_trash_keep_days, default_main, default_new, format_point,
     in_quiet_hours, inspect, load_settings, millis_to_local, parse_hotkey, save_settings,
-    settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, Reminder, Report, Schedule,
-    SortMode, Status, Store, ThemeMode, DEFAULT_TRASH_KEEP_DAYS,
+    settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, Priority, Reminder, Report,
+    Schedule, SortMode, Status, Store, ThemeMode, DEFAULT_TRASH_KEEP_DAYS,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
@@ -975,6 +975,7 @@ impl Session {
         ui.set_form_early(draft.early_minutes);
         ui.set_form_tag(draft.tag.clone().into());
         ui.set_tag_color(tag_color_of(&draft.tag));
+        ui.set_form_priority(draft.priority.as_index());
         ui.set_sound_label(sound_label(&self.sound_path.borrow()).into());
         ui.set_delete_enabled(self.loaded.borrow().is_some());
         ui.set_editor_heading(
@@ -1074,6 +1075,7 @@ impl Session {
             enabled: ui.get_form_enabled(),
             early_minutes: ui.get_form_early(),
             tag: ui.get_form_tag().to_string(),
+            priority: Priority::from_index(ui.get_form_priority()),
         }
     }
 
@@ -2739,6 +2741,18 @@ impl Session {
             .iter()
             .filter(|item| bucket(item) == "paused")
             .count();
+        // 待触发按重要度拆四档，概览上单独列一小块。
+        let pending_by_priority = |priority: Priority| {
+            active
+                .iter()
+                .filter(|item| bucket(item) == "pending" && item.priority == priority)
+                .count()
+                .to_string()
+        };
+        ui.set_priority_urgent_count(pending_by_priority(Priority::Urgent).into());
+        ui.set_priority_high_count(pending_by_priority(Priority::High).into());
+        ui.set_priority_normal_count(pending_by_priority(Priority::Normal).into());
+        ui.set_priority_low_count(pending_by_priority(Priority::Low).into());
         let total = active.len();
         let trash_total = store.reminders.len() - total;
         let today = now.date_naive();
@@ -2829,6 +2843,8 @@ impl Session {
                         group_first: false,
                         tag: item.tag_text().into(),
                         tag_color: tag_color_of(item.tag_text()),
+                        priority_text: text.priority.clone().into(),
+                        priority_kind: text.priority_kind.clone().into(),
                     }
                 })
                 .collect()
@@ -2894,6 +2910,8 @@ impl Session {
                         group_first: seen.insert(keys[index]),
                         tag: item.tag_text().into(),
                         tag_color: tag_color_of(item.tag_text()),
+                        priority_text: text.priority.clone().into(),
+                        priority_kind: text.priority_kind.clone().into(),
                     }
                 })
                 .collect()
@@ -2960,22 +2978,38 @@ impl Session {
             &self.dnd_start.borrow(),
             &self.dnd_end.borrow(),
         );
+        // 紧急提醒穿过勿扰：无论「静音弹窗」还是「只记录」，都照常弹窗并保留铃声。
+        let urgent_count = notices.iter().filter(|notice| notice.urgent).count();
+        if quiet && urgent_count > 0 {
+            self.log
+                .log("INFO", &format!("勿扰时段放行紧急提醒 {urgent_count} 条"));
+        }
         if quiet && self.dnd_mode.get() == DndMode::Record {
-            for notice in &mut notices {
-                notice.note = "勿扰时段，只记录未弹出；点「补看」可重新弹出".into();
-                notice.late = true;
-                self.log.log(
-                    "INFO",
-                    &format!("勿扰时段只记录 id={} title={}", notice.id, notice.title),
-                );
+            // 紧急的先挑出来照常弹，其余的仍只记录。
+            let (urgent, mut recorded): (Vec<Notice>, Vec<Notice>) =
+                notices.into_iter().partition(|notice| notice.urgent);
+            if !urgent.is_empty() {
+                notices = urgent;
+            } else {
+                for notice in &mut recorded {
+                    notice.note = "勿扰时段，只记录未弹出；点「补看」可重新弹出".into();
+                    notice.late = true;
+                    self.log.log(
+                        "INFO",
+                        &format!("勿扰时段只记录 id={} title={}", notice.id, notice.title),
+                    );
+                }
+                self.record_missed(recorded);
+                self.refresh_list();
+                return;
             }
-            self.record_missed(notices);
-            self.refresh_list();
-            return;
         }
         if quiet {
+            // 静音模式下只有非紧急提醒去掉铃声。
             for notice in &mut notices {
-                notice.sound_enabled = false;
+                if !notice.urgent {
+                    notice.sound_enabled = false;
+                }
             }
         }
         // 先记下补发过的「错过」提醒，概览上给一个「补看」入口。
@@ -3006,6 +3040,9 @@ impl Session {
                 late: false,
                 missed: 0,
                 tag: String::new(),
+                priority_label: String::new(),
+                priority_kind: "normal".into(),
+                urgent: false,
             })
         } else {
             None
@@ -3072,6 +3109,8 @@ impl Session {
         popup.set_kind_label(notice.kind_label.into());
         popup.set_tag_text(notice.tag.clone().into());
         popup.set_tag_color(tag_color_of(&notice.tag));
+        popup.set_priority_kind(notice.priority_kind.clone().into());
+        popup.set_priority_text(notice.priority_label.clone().into());
         popup.set_kicker(if notice.snooze {
             format!("稍后提醒 · 第 {} 次", notice.snooze_count.saturating_add(1)).into()
         } else {
@@ -3735,6 +3774,9 @@ impl Session {
             late: false,
             missed: 0,
             tag: reminder.tag_text().to_string(),
+            priority_label: reminder.priority.label().to_string(),
+            priority_kind: texts.priority_kind.clone(),
+            urgent: reminder.priority.breaks_dnd(),
         });
         ui.set_status_text("预览弹窗".into());
     }
@@ -4151,6 +4193,12 @@ fn order_within(
     right: &Reminder,
     now: chrono::DateTime<Local>,
 ) -> std::cmp::Ordering {
+    // 组内先按重要度分层：紧急 / 重要永远压在普通条目上面，
+    // 同一层里再按原来的规则（已触发的按时间倒序，其余按下次触发时间正序）。
+    let by_priority = right.priority.cmp(&left.priority);
+    if by_priority != std::cmp::Ordering::Equal {
+        return by_priority;
+    }
     if left.status == Status::Fired && right.status == Status::Fired {
         right
             .last_fired_at_ms

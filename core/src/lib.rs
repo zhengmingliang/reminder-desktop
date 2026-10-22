@@ -15,8 +15,8 @@ pub mod validate;
 pub use audio::{check_sound_file, decode_bytes, read_sound, AudioSource, DEFAULT_CHIME};
 pub use hotkey::{default_main, default_new, from_text as hotkey_from_text, parse_hotkey, Hotkey};
 pub use model::{
-    millis_to_local, tag_color, tag_rgb, Draft, Kind, Reminder, Schedule, Status, TAG_COLORS,
-    TAG_MAX,
+    millis_to_local, tag_color, tag_rgb, Draft, Kind, Priority, Reminder, Schedule, Status,
+    TAG_COLORS, TAG_MAX,
 };
 pub use schedule::{
     center_on_monitor, due_reminders, early_reminders, format_point, list_texts,

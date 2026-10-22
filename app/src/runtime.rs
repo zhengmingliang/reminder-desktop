@@ -8,7 +8,7 @@ use chrono::Local;
 use reminder_core::validate::{apply_fire, apply_skip, finish_snooze, mark_early_sent};
 use reminder_core::{
     due_reminders, early_reminders, format_point, millis_to_local, next_wake, read_sound,
-    skipped_reminders, DueHit, EarlyHit, Reminder, Schedule, Store,
+    skipped_reminders, DueHit, EarlyHit, Priority, Reminder, Schedule, Store,
 };
 use rodio::{Decoder, OutputStream, Sink};
 
@@ -32,6 +32,10 @@ pub struct Notice {
     pub missed: u32,
     /// 标签文本，弹窗上带一个同色标记；没标签是空串。
     pub tag: String,
+    /// 重要度短标签与类别，弹窗据此上色并决定能否穿过勿扰。
+    pub priority_label: String,
+    pub priority_kind: String,
+    pub urgent: bool,
 }
 
 pub struct Player {
@@ -246,6 +250,9 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
         late: hit.late,
         missed: hit.missed,
         tag: reminder.tag_text().to_string(),
+        priority_label: reminder.priority.label().to_string(),
+        priority_kind: priority_kind(reminder.priority),
+        urgent: reminder.priority.breaks_dnd(),
     }
 }
 
@@ -268,7 +275,21 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         late: false,
         missed: 0,
         tag: reminder.tag_text().to_string(),
+        priority_label: reminder.priority.label().to_string(),
+        priority_kind: priority_kind(reminder.priority),
+        urgent: reminder.priority.breaks_dnd(),
     }
+}
+
+/// 重要度转界面用的类别串。
+fn priority_kind(priority: Priority) -> String {
+    match priority {
+        Priority::Low => "low",
+        Priority::Normal => "normal",
+        Priority::High => "high",
+        Priority::Urgent => "urgent",
+    }
+    .to_string()
 }
 
 fn wait_for(store: &Mutex<Store>) -> Duration {

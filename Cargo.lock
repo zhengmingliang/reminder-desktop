@@ -3670,6 +3670,7 @@ version = "1.1.0"
 dependencies = [
  "chrono",
  "fs2",
+ "i-slint-backend-testing",
  "i-slint-backend-winit",
  "image",
  "reminder-core",

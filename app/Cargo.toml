@@ -32,5 +32,10 @@ zbus = { version = "5.19", default-features = false, features = [
     "blocking-api",
 ] }
 
+[dev-dependencies]
+# 只给 app/tests 里的界面冒烟测试用：不需要开窗口就能构造 MainWindow / PopupWindow，
+# 用来验证界面属性与 Rust 侧绑定对得上（例如重要度、稍后次数这些新增控件）。
+i-slint-backend-testing = "=1.18.1"
+
 [build-dependencies]
 slint-build = "=1.18.1"

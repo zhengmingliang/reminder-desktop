@@ -226,6 +226,7 @@ pub fn build_reminder(
         },
         // 新建/编辑总是回到正常列表；恢复走 store 的 restore_deleted。
         deleted_at_ms: None,
+        priority: draft.priority,
     })
 }
 

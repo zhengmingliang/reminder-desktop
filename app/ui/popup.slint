@@ -67,6 +67,9 @@ export component PopupWindow inherits Window {
     // 标签与它的颜色；没有标签时 tag-text 为空，不显示这一行。
     in-out property <string> tag-text: "";
     in-out property <color> tag-color: #00000000;
+    // 重要度：urgent / high 会替换顶部主色条并在标题前加一枚标记。
+    in-out property <string> priority-kind: "normal";
+    in-out property <string> priority-text: "";
 
     callback dismiss();
     callback open-main();
@@ -137,9 +140,14 @@ export component PopupWindow inherits Window {
                     }
                 }
 
+                // 顶部色条：紧急/重要用对应警示色，普通提醒仍是主色。
                 Rectangle {
                     height: 3px;
-                    background: Theme.pri;
+                    background: root.priority-kind == "urgent"
+                        ? Theme.prio-urgent
+                        : root.priority-kind == "high"
+                            ? Theme.prio-high
+                            : Theme.pri;
                 }
 
                 VerticalLayout {
@@ -224,13 +232,39 @@ export component PopupWindow inherits Window {
                         }
                     }
 
-                    Text {
-                        text: root.heading;
-                        font-size: 20px;
-                        font-weight: 600;
-                        color: Theme.text;
-                        wrap: word-wrap;
-                        vertical-stretch: 0;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if root.priority-kind == "urgent" || root.priority-kind == "high" : Rectangle {
+                            height: 20px;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            horizontal-stretch: 0;
+                            y: 3px;
+                            background: root.priority-kind == "urgent" ? Theme.prio-urgent-bg : Theme.prio-high-bg;
+                            border-color: root.priority-kind == "urgent" ? Theme.prio-urgent-line : Theme.prio-high-line;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+                                Text {
+                                    text: root.priority-text;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    color: root.priority-kind == "urgent" ? Theme.prio-urgent : Theme.prio-high;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Text {
+                            text: root.heading;
+                            font-size: 20px;
+                            font-weight: 600;
+                            color: Theme.text;
+                            wrap: word-wrap;
+                            vertical-stretch: 0;
+                            horizontal-stretch: 1;
+                        }
                     }
 
                     if root.tag-text != "" : HorizontalLayout {
