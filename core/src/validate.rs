@@ -2,6 +2,7 @@ use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike
 use croner::Cron;
 use uuid::Uuid;
 
+use crate::action::parse_action;
 use crate::model::{
     now_ms, Draft, Kind, Reminder, Schedule, Status, BODY_MAX, DELAY_MAX, DELAY_MIN, REMINDER_CAP,
     TAG_MAX, TITLE_MAX,
@@ -58,6 +59,16 @@ pub fn inspect(draft: &Draft, now: DateTime<Local>) -> Report {
 
     if let Err(message) = parse_max_snooze(&draft.max_snooze) {
         errors.push(err("max_snooze", message));
+    }
+    // 附加动作只需要在保存前校验一次；真正的执行对象由 build_reminder 再拼一次。
+    if let Err((field, message)) = parse_action(
+        &draft.action_kind,
+        &draft.action_value,
+        &draft.action_value,
+        &draft.action_value,
+        &draft.action_workdir,
+    ) {
+        errors.push(err(field, message));
     }
 
     let mut preview = Vec::new();
@@ -232,6 +243,15 @@ pub fn build_reminder(
         deleted_at_ms: None,
         priority: draft.priority,
         max_snooze: parse_max_snooze(&draft.max_snooze).expect("inspect 已通过"),
+        action: parse_action(
+            &draft.action_kind,
+            &draft.action_value,
+            &draft.action_value,
+            &draft.action_value,
+            &draft.action_workdir,
+        )
+        .ok()
+        .flatten(),
     })
 }
 

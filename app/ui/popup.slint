@@ -81,6 +81,9 @@ export component PopupWindow inherits Window {
     // 「自定义…」里默认填好的分钟数，来自设置里的全局默认值。
     in-out property <string> custom-minutes: "10";
     in-out property <string> custom-error: "";
+    // 附加动作：非空时底栏多一个按钮，点一下执行（打开网址 / 文件 / 命令）。
+    in-out property <string> action-label: "";
+    in-out property <string> action-text: "";
 
     callback dismiss();
     callback open-main();
@@ -88,6 +91,8 @@ export component PopupWindow inherits Window {
     callback snooze-tomorrow();
     // 自定义时长：传入输入框里的文本，由 Rust 侧解析成分钟数（支持 1h / 2d / 45）。
     callback snooze-custom(string);
+    // 执行附加动作。
+    callback run-action();
     callback show-next();
 
     FocusScope {
@@ -340,6 +345,13 @@ export component PopupWindow inherits Window {
                         }
                     }
 
+                    if root.action-text != "" : Text {
+                        text: root.action-text;
+                        font-size: 12px;
+                        color: Theme.pri-text;
+                        wrap: word-wrap;
+                    }
+
                     if root.note != "" : Text {
                         text: root.note;
                         font-size: 12px;
@@ -538,6 +550,38 @@ export component PopupWindow inherits Window {
                         padding-left: 24px;
                         padding-right: 24px;
                         spacing: 8px;
+
+                        // 附加动作按钮：只有配了动作才出现，文案随动作类型变。
+                        if root.action-label != "" : Rectangle {
+                            height: 100%;
+                            horizontal-stretch: 0;
+                            width: action-btn.preferred-width;
+                            action-btn := Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 34px;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: action-area.has-hover ? Theme.pri-text : Theme.line2;
+                                background: action-area.has-hover ? Theme.pri-tint : transparent;
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 6px;
+                                    Text {
+                                        text: root.action-label;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        color: Theme.pri-text;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+                                }
+                                action-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.run-action(); }
+                                }
+                            }
+                        }
 
                         // 「打开主窗口」：34px 按钮在 64px 底栏里垂直居中。
                         Rectangle {

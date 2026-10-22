@@ -661,6 +661,11 @@ export component MainWindow inherits Window {
     // 最多稍后几次：空字符串表示不限。
     in-out property <string> form-max-snooze: "";
     in-out property <string> max-snooze-error: "";
+    // 附加动作：0 不执行 / 1 网址 / 2 文件 / 3 命令。
+    in-out property <int> form-action-kind: 0;
+    in-out property <string> form-action-value: "";
+    in-out property <string> form-action-workdir: "";
+    in-out property <string> action-error: "";
     // 当前草稿标签对应的颜色，表单里的小圆点用；没有标签时是全透明。
     in-out property <color> tag-color: #00000000;
     in-out property <bool> form-enabled: true;
@@ -2199,6 +2204,84 @@ export component MainWindow inherits Window {
                                                 }
                                                 if root.max-snooze-error != "" : ErrorText {
                                                     text: root.max-snooze-error;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                spacing: 6px;
+                                                HorizontalLayout {
+                                                    spacing: 4px;
+                                                    Text {
+                                                        text: "到期时顺带做";
+                                                        font-size: 13px;
+                                                        font-weight: 500;
+                                                        color: Theme.text2;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    Text {
+                                                        text: "（可选，弹窗上多一个按钮，点一下才执行）";
+                                                        font-size: 13px;
+                                                        color: Theme.text3;
+                                                        horizontal-stretch: 0;
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                HorizontalLayout {
+                                                    height: 32px;
+                                                    spacing: 8px;
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "不执行";
+                                                        active: root.form-action-kind == 0;
+                                                        clicked => { root.form-action-kind = 0; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "打开网址";
+                                                        active: root.form-action-kind == 1;
+                                                        clicked => { root.form-action-kind = 1; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "打开文件";
+                                                        active: root.form-action-kind == 2;
+                                                        clicked => { root.form-action-kind = 2; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "执行命令";
+                                                        active: root.form-action-kind == 3;
+                                                        clicked => { root.form-action-kind = 3; root.dirty = true; root.draft-edited(); }
+                                                    }
+                                                }
+                                                if root.form-action-kind != 0 : Field {
+                                                    width: 100%;
+                                                    font-size: 13px;
+                                                    invalid: root.action-error != "";
+                                                    placeholder: root.form-action-kind == 1
+                                                        ? "https://example.com/standup"
+                                                        : root.form-action-kind == 2
+                                                            ? "/home/me/报表/日报.xlsx"
+                                                            : "./scripts/daily.sh";
+                                                    text <=> root.form-action-value;
+                                                    edited(t) => {
+                                                        root.dirty = true;
+                                                        root.draft-edited();
+                                                    }
+                                                }
+                                                if root.form-action-kind == 3 : Field {
+                                                    width: 100%;
+                                                    font-size: 13px;
+                                                    invalid: root.action-error != "";
+                                                    placeholder: "工作目录（留空表示当前目录）";
+                                                    text <=> root.form-action-workdir;
+                                                    edited(t) => {
+                                                        root.dirty = true;
+                                                        root.draft-edited();
+                                                    }
+                                                }
+                                                if root.action-error != "" : ErrorText {
+                                                    text: root.action-error;
                                                 }
                                             }
                                         }

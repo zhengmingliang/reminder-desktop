@@ -858,6 +858,7 @@ mod tests {
             deleted_at_ms: None,
             priority: Priority::Normal,
             max_snooze: None,
+            action: None,
         }
     }
 

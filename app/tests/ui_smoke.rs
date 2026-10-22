@@ -84,7 +84,7 @@ fn overview_priority_counts_reach_the_ui() {
 /// 稍后提醒的三个新属性：剩余次数、用完收起、自定义时长输入。
 #[test]
 fn popup_accepts_snooze_limit_and_custom_minutes() {
-    i_slint_backend_testing::init_no_event_loop();
+    let _ui = main_window();
     let popup = PopupWindow::new().expect("弹窗应能构造");
 
     // 有上限：标题旁显示剩余次数，稍后区块仍在。
@@ -122,10 +122,32 @@ fn form_and_settings_carry_snooze_fields() {
     assert_eq!(ui.get_snooze_minutes_text().as_str(), "20");
 }
 
+/// 附加动作：表单能选类型、弹窗能拿到按钮文案。
+#[test]
+fn action_fields_reach_form_and_popup() {
+    let ui = main_window();
+    ui.set_form_action_kind(3);
+    ui.set_form_action_value("./scripts/daily.sh".into());
+    ui.set_form_action_workdir("/srv/app".into());
+    assert_eq!(ui.get_form_action_kind(), 3);
+    assert_eq!(ui.get_form_action_value().as_str(), "./scripts/daily.sh");
+    ui.set_action_error("工作目录不存在或不是目录：/nope".into());
+    assert!(ui.get_action_error().contains("工作目录"));
+
+    // 后端只能初始化一次，这里复用 main_window() 已经建好的那个。
+    let popup = PopupWindow::new().expect("弹窗应能构造");
+    // 没配动作时按钮不出现。
+    assert_eq!(popup.get_action_label().as_str(), "");
+    popup.set_action_label("执行命令".into());
+    popup.set_action_text("点一下会执行命令：./scripts/daily.sh（在 /srv/app）".into());
+    assert_eq!(popup.get_action_label().as_str(), "执行命令");
+    assert!(popup.get_action_text().contains("daily.sh"));
+}
+
 /// 弹窗的重要度属性：紧急时标题标记与顶部色条一起切到 urgent。
 #[test]
 fn popup_accepts_priority_marking() {
-    i_slint_backend_testing::init_no_event_loop();
+    let _ui = main_window();
     let popup = PopupWindow::new().expect("弹窗应能构造");
     popup.set_heading("交季度报表".into());
     popup.set_priority_kind("urgent".into());

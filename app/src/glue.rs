@@ -987,6 +987,9 @@ impl Session {
         ui.set_tag_color(tag_color_of(&draft.tag));
         ui.set_form_priority(draft.priority.as_index());
         ui.set_form_max_snooze(draft.max_snooze.clone().into());
+        ui.set_form_action_kind(reminder_core::kind_name_to_index(&draft.action_kind));
+        ui.set_form_action_value(draft.action_value.clone().into());
+        ui.set_form_action_workdir(draft.action_workdir.clone().into());
         ui.set_sound_label(sound_label(&self.sound_path.borrow()).into());
         ui.set_delete_enabled(self.loaded.borrow().is_some());
         ui.set_editor_heading(
@@ -1088,6 +1091,9 @@ impl Session {
             tag: ui.get_form_tag().to_string(),
             priority: Priority::from_index(ui.get_form_priority()),
             max_snooze: ui.get_form_max_snooze().to_string(),
+            action_kind: reminder_core::kind_name(ui.get_form_action_kind()).to_string(),
+            action_value: ui.get_form_action_value().to_string(),
+            action_workdir: ui.get_form_action_workdir().to_string(),
         }
     }
 
@@ -3080,6 +3086,7 @@ impl Session {
                 priority_kind: "normal".into(),
                 urgent: false,
                 snooze_left: None,
+                action: None,
             })
         } else {
             None
@@ -3158,6 +3165,12 @@ impl Session {
             .into(),
         );
         popup.set_custom_minutes(self.snooze_minutes.get().to_string().into());
+        if let Some(action) = &notice.action {
+            popup.set_action_label(action.button_label().into());
+            popup.set_action_text(
+                format!("点一下会{}：{}", action.button_label(), action.summary()).into(),
+            );
+        }
         popup.set_kicker(if notice.snooze {
             format!("稍后提醒 · 第 {} 次", notice.snooze_count.saturating_add(1)).into()
         } else {
@@ -3193,6 +3206,30 @@ impl Session {
             move |minutes| {
                 session.apply_snooze(&reminder_id, u32::try_from(minutes).unwrap_or(0));
                 dismiss_popup(&popups, id, true);
+            }
+        });
+        // 附加动作：点一下才执行，执行结果写日志，并原地更新按钮旁的状态。
+        popup.on_run_action({
+            let action = notice.action.clone();
+            let log = self.log.clone();
+            let popup_weak = popup.as_weak();
+            move || {
+                let Some(action) = action.as_ref() else {
+                    return;
+                };
+                match crate::action::run(action, &log) {
+                    Ok(message) => {
+                        if let Some(popup) = popup_weak.upgrade() {
+                            popup.set_action_text(message.into());
+                        }
+                    }
+                    Err(error) => {
+                        log.log("WARN", &format!("附加动作失败：{error}"));
+                        if let Some(popup) = popup_weak.upgrade() {
+                            popup.set_action_text(format!("执行失败：{error}").into());
+                        }
+                    }
+                }
             }
         });
         popup.on_snooze_custom({
@@ -3845,6 +3882,7 @@ impl Session {
             priority_kind: texts.priority_kind.clone(),
             urgent: reminder.priority.breaks_dnd(),
             snooze_left: reminder.snooze_remaining(),
+            action: reminder.action.clone(),
         });
         ui.set_status_text("预览弹窗".into());
     }
@@ -4040,6 +4078,19 @@ fn show_report(ui: &MainWindow, report: &Report) {
     ui.set_sound_error(field(report, "sound").into());
     ui.set_tag_error(field(report, "tag").into());
     ui.set_max_snooze_error(field(report, "max_snooze").into());
+    // 三条动作错误合并成一栏显示：用户一次只填一个字段，不必分三处找。
+    let action_error = [
+        "action-url",
+        "action-path",
+        "action-command",
+        "action-workdir",
+        "action-kind",
+    ]
+    .iter()
+    .map(|name| field(report, name))
+    .find(|text| !text.is_empty())
+    .unwrap_or_default();
+    ui.set_action_error(action_error.into());
     ui.set_form_error(field(report, "form").into());
     ui.set_delay_hint(report.delay_hint.clone().into());
     ui.set_at_hint(report.at_hint.clone().into());

@@ -38,6 +38,8 @@ pub struct Notice {
     pub urgent: bool,
     /// 还能稍后几次：None 表示不限；Some(0) 表示已经用完，弹窗不再给稍后。
     pub snooze_left: Option<u32>,
+    /// 到期时可以顺手做的一件事；None 表示弹窗上不出现动作按钮。
+    pub action: Option<reminder_core::ReminderAction>,
 }
 
 pub struct Player {
@@ -257,6 +259,7 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
         priority_kind: priority_kind(reminder.priority),
         urgent: reminder.priority.breaks_dnd(),
         snooze_left: reminder.snooze_remaining(),
+        action: reminder.action.clone(),
     }
 }
 
@@ -283,6 +286,7 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         priority_kind: priority_kind(reminder.priority),
         urgent: reminder.priority.breaks_dnd(),
         snooze_left: reminder.snooze_remaining(),
+        action: reminder.action.clone(),
     }
 }
 

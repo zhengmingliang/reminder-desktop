@@ -19,6 +19,14 @@ impl Logger {
         }
     }
 
+    /// 同目录下的另一个日志文件，例如 `action.log`。
+    pub fn sibling(&self, name: &str) -> PathBuf {
+        self.path
+            .parent()
+            .map(|dir| dir.join(name))
+            .unwrap_or_else(|| PathBuf::from(name))
+    }
+
     pub fn log(&self, level: &str, message: &str) {
         let line = format!(
             "{} {level} {message}\n",

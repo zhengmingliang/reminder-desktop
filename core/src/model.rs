@@ -1,6 +1,8 @@
 use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
+use crate::action::ReminderAction;
+
 pub const TITLE_MAX: usize = 80;
 /// 标签长度上限。标签是随手打的分类名，长了列表里放不下。
 pub const TAG_MAX: usize = 12;
@@ -8,6 +10,12 @@ pub const BODY_MAX: usize = 4000;
 pub const DELAY_MIN: u32 = 1;
 pub const DELAY_MAX: u32 = 525_600;
 pub const REMINDER_CAP: usize = 5_000;
+/// 附加动作里网址 / 路径的长度上限。
+pub const ACTION_MAX: usize = 2_000;
+/// 附加动作里命令的长度上限。
+pub const COMMAND_MAX: usize = 1_000;
+/// 附加动作工作目录的长度上限。
+pub const WORKDIR_MAX: usize = 500;
 
 /// 三种触发方式。延迟和指定时间是一次性的，Cron 会一直循环。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +152,12 @@ pub struct Draft {
     pub priority: Priority,
     /// 最多能稍后提醒几次；空字符串表示不限。
     pub max_snooze: String,
+    /// 附加动作：none / url / path / command。
+    pub action_kind: String,
+    /// 网址、文件路径或命令，取决于 action_kind。
+    pub action_value: String,
+    /// 命令的工作目录（仅 command 用），空表示当前目录。
+    pub action_workdir: String,
 }
 
 impl Draft {
@@ -167,6 +181,9 @@ impl Draft {
             tag: String::new(),
             priority: Priority::Normal,
             max_snooze: String::new(),
+            action_kind: String::new(),
+            action_value: String::new(),
+            action_workdir: String::new(),
         }
     }
 }
@@ -219,6 +236,9 @@ pub struct Reminder {
     /// 最多能稍后提醒几次。None 表示不限；到上限后弹窗只留「知道了」。
     #[serde(default)]
     pub max_snooze: Option<u32>,
+    /// 到期时可以在弹窗上顺手做的一件事（打开网址 / 文件 / 跑命令）。None 表示什么都不做。
+    #[serde(default)]
+    pub action: Option<ReminderAction>,
 }
 
 impl Reminder {
@@ -292,6 +312,15 @@ impl Reminder {
             tag: self.tag.clone().unwrap_or_default(),
             priority: self.priority,
             max_snooze: self.max_snooze.map(|n| n.to_string()).unwrap_or_default(),
+            action_kind: crate::action::kind_name(crate::action::kind_index(self.action.as_ref()))
+                .to_string(),
+            action_value: self.action.as_ref().map(action_value).unwrap_or_default(),
+            action_workdir: match &self.action {
+                Some(ReminderAction::RunCommand { workdir, .. }) => {
+                    workdir.clone().unwrap_or_default()
+                }
+                _ => String::new(),
+            },
         }
     }
 
@@ -309,6 +338,15 @@ impl Reminder {
     /// 这条提醒现在还能不能再拖一次。
     pub fn can_snooze(&self) -> bool {
         self.snooze_remaining().is_none_or(|left| left > 0)
+    }
+}
+
+/// 动作里「值」那一栏的文字（网址 / 路径 / 命令），表单回填用。
+fn action_value(action: &ReminderAction) -> String {
+    match action {
+        ReminderAction::OpenUrl { url } => url.clone(),
+        ReminderAction::OpenPath { path } => path.clone(),
+        ReminderAction::RunCommand { command, .. } => command.clone(),
     }
 }
 
@@ -389,6 +427,59 @@ mod tests {
         assert_eq!(reminder.priority, Priority::Normal);
         assert_eq!(reminder.to_draft().priority, Priority::Normal);
         assert_eq!(Priority::from_index(99), Priority::Normal, "越界值回到普通");
+    }
+
+    /// 老版本 reminders.json 没有 action 字段，读进来应是不做任何动作。
+    #[test]
+    fn older_reminder_without_action_defaults_to_none() {
+        let raw = serde_json::json!({
+            "id": "e",
+            "title": "交周报",
+            "body": "",
+            "schedule": {"kind": "at", "fire_at_ms": 1_800_000_000_000i64},
+            "sound_enabled": true,
+            "sound_path": null,
+            "enabled": true,
+            "status": "pending",
+            "created_at_ms": 0,
+            "updated_at_ms": 0,
+            "last_fired_at_ms": null,
+            "last_occurrence_ms": null
+        });
+        let reminder: Reminder = serde_json::from_value(raw).unwrap();
+        assert_eq!(reminder.action, None);
+        let draft = reminder.to_draft();
+        assert_eq!(draft.action_kind, "none");
+        assert_eq!(draft.action_value, "");
+        assert_eq!(draft.action_workdir, "");
+    }
+
+    /// 动作在 draft 与 reminder 之间来回转换时不丢信息。
+    #[test]
+    fn action_roundtrips_between_draft_and_reminder() {
+        let now = Local::now();
+        let mut draft = Draft::blank();
+        draft.title = "跑日报".into();
+        // 用「多久之后」，避免测试受具体日期影响。
+        draft.kind = Kind::Delay;
+        draft.minutes = "30".into();
+        draft.action_kind = "command".into();
+        draft.action_value = "./scripts/daily.sh".into();
+        draft.action_workdir = "/srv/app".into();
+        // 工作目录要真实存在才通过校验。
+        draft.action_workdir = std::env::temp_dir().to_string_lossy().to_string();
+        let reminder = crate::build_reminder(&draft, None, now, 0).unwrap();
+        assert_eq!(
+            reminder.action,
+            Some(crate::ReminderAction::RunCommand {
+                command: "./scripts/daily.sh".into(),
+                workdir: Some(draft.action_workdir.clone()),
+            })
+        );
+        let back = reminder.to_draft();
+        assert_eq!(back.action_kind, "command");
+        assert_eq!(back.action_value, "./scripts/daily.sh");
+        assert_eq!(back.action_workdir, draft.action_workdir);
     }
 
     /// 老版本 reminders.json 没有 tag 字段，读进来应是不分类。
