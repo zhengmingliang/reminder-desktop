@@ -3,6 +3,7 @@
 mod action;
 mod autostart;
 mod cli;
+mod cmd;
 mod glue;
 mod hotkey;
 mod instance;
@@ -36,7 +37,11 @@ const USAGE: &str = "\
   reminder add <标题> --in 5m [--body 正文] [--early 1m]   5 分钟后提醒（也可用 1h、2d、45）
   reminder add <标题> --at 09:30 [--early 10m]             今天 09:30（已过则顺延到明天）
   reminder add <标题> --cron \"0 9 * * 1-5\"                按 Cron 周期提醒
-  --early 表示到点前先弹一次提示。直接运行 reminder 打开界面。
+  --early 表示到点前先弹一次提示。
+  reminder list / show / done / snooze / pause / resume / rm / export / backup
+                                                   管理已有提醒，详见 reminder help
+
+直接运行 reminder 打开界面。
 
 其它参数：
   --check         不打开窗口，做一遍自检后退出
@@ -52,6 +57,9 @@ fn run() -> Result<(), String> {
     }
     if cli::is_add(&args) {
         return cli::run(&args[1..]);
+    }
+    if cmd::is_command(&args) {
+        return cmd::run(&args);
     }
     match args.first().map(String::as_str) {
         Some(token) if !token.starts_with('-') => {

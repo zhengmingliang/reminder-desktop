@@ -4,6 +4,7 @@
 pub mod action;
 pub mod audio;
 pub mod cli;
+pub mod cmd;
 pub mod hotkey;
 pub mod model;
 pub mod schedule;
@@ -17,6 +18,10 @@ pub use action::{
     kind_index, kind_name, kind_name_to_index, parse_action, CommandPlan, ReminderAction,
 };
 pub use audio::{check_sound_file, decode_bytes, read_sound, AudioSource, DEFAULT_CHIME};
+pub use cmd::{
+    format_detail, format_row, parse_command, parse_snooze_arg, resolve_in_all, resolve_target,
+    short_id, title_of, visible_reminders, Command,
+};
 pub use hotkey::{default_main, default_new, from_text as hotkey_from_text, parse_hotkey, Hotkey};
 pub use model::{
     millis_to_local, tag_color, tag_rgb, Draft, Kind, Priority, Reminder, Schedule, Status,
