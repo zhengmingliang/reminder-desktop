@@ -237,18 +237,25 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         // 纯 Wayland 没有 X 服务器，XEmbed 协议无从谈起，连探测都不必做。
         // Windows / macOS 同样不试 XEmbed：托盘由系统原生接口注册（见 try_sni_tray）。
         if session_kind == SessionKind::Wayland {
-            log.log("INFO", "纯 Wayland 会话，跳过 XEmbed 托盘，改走 StatusNotifier");
+            log.log(
+                "INFO",
+                "纯 Wayland 会话，跳过 XEmbed 托盘，改走 StatusNotifier",
+            );
         }
         drop(tray_tx);
         (None, false)
     };
     // StatusNotifier 托盘不在这里建：Slint 会吞掉 ksni 的注册失败，只能建完之后
     // 回查会话总线才知道图标有没有真的挂上去，这一步统一交给 session.try_sni_tray()。
-    let tray_kind = if xembed { TrayKind::XEmbed } else { TrayKind::None };
+    let tray_kind = if xembed {
+        TrayKind::XEmbed
+    } else {
+        TrayKind::None
+    };
     ui.set_ui_font(ui_font().into());
     ui.set_mono_font(mono_font().into());
     ui.set_autostart_on(crate::autostart::is_enabled());
-    ui.set_version_text(format!("当前版本 v{}", env!("CARGO_PKG_VERSION")).into());
+    ui.set_version_text(format!("当前版本 v{}", reminder_core::VERSION).into());
 
     let settings = load_settings(&settings_path(&data_dir));
     ui.set_theme_mode(settings.theme.as_index());
@@ -319,7 +326,10 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         tag_filter: RefCell::new(None),
     });
 
-    if let Some(reason) = lock_store(&store).persist_block_reason().map(str::to_string) {
+    if let Some(reason) = lock_store(&store)
+        .persist_block_reason()
+        .map(str::to_string)
+    {
         session.toast(&reason);
         log.log("ERROR", &reason);
     }
@@ -344,7 +354,9 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
     ui.set_sort_mode(settings.sort_mode.as_index());
 
     // 回收站保留期：回显到设置面板，并按当天日期先跑一次过期清理。
-    ui.set_trash_days(i32::try_from(settings.trash_keep_days).unwrap_or(DEFAULT_TRASH_KEEP_DAYS as i32));
+    ui.set_trash_days(
+        i32::try_from(settings.trash_keep_days).unwrap_or(DEFAULT_TRASH_KEEP_DAYS as i32),
+    );
     session.cleanup_trash();
 
     // 主文件坏过、这次是拿备份恢复回来的，要明确告诉用户，别让「数据变少了」变成玄学。
@@ -401,82 +413,106 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
     let hotkey_rx = Rc::new(RefCell::new(hotkey_rx));
     let hotkey_rx_timer = hotkey_rx.clone();
     let mut ticks = 0u32;
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(200), move || {
-        ticks = ticks.wrapping_add(1);
-        if ticks % 5 == 0 {
-            timed.tick_clock();
-            timed.refresh_list();
-            // 内部按日期判断，同一天只真正清理一次。
-            timed.cleanup_trash();
-        }
-        timed.poll_show_request();
-        timed.poll_add_requests();
-        timed.poll_updates();
-        if ticks % TRAY_RETRY_INTERVAL_TICKS == 0 {
-            timed.poll_tray();
-        }
-        let batch: Vec<Vec<Notice>> = notice_rx_timer.borrow_mut().try_iter().collect();
-        for notices in batch {
-            timed.show_notices(notices);
-        }
-        let commands: Vec<TrayCommand> = tray_rx_timer.borrow_mut().try_iter().collect();
-        for command in commands {
-            match command {
-                TrayCommand::Show => timed.toggle_main(),
-                TrayCommand::Menu(anchor) => timed.open_tray_menu(anchor),
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(200),
+        move || {
+            ticks = ticks.wrapping_add(1);
+            if ticks.is_multiple_of(5) {
+                timed.tick_clock();
+                timed.refresh_list();
+                // 内部按日期判断，同一天只真正清理一次。
+                timed.cleanup_trash();
             }
-        }
-        let hotkeys: Vec<HotkeyCommand> =
-            hotkey_rx_timer.borrow_mut().try_iter().collect();
-        for command in hotkeys {
-            match command {
-                HotkeyCommand::ToggleMain => timed.toggle_main(),
-                HotkeyCommand::QuickNew => timed.new_reminder_from_tray(),
+            timed.poll_show_request();
+            timed.poll_add_requests();
+            timed.poll_updates();
+            if ticks.is_multiple_of(TRAY_RETRY_INTERVAL_TICKS) {
+                timed.poll_tray();
             }
-        }
-    });
+            let batch: Vec<Vec<Notice>> = notice_rx_timer.borrow_mut().try_iter().collect();
+            for notices in batch {
+                timed.show_notices(notices);
+            }
+            let commands: Vec<TrayCommand> = tray_rx_timer.borrow_mut().try_iter().collect();
+            for command in commands {
+                match command {
+                    TrayCommand::Show => timed.toggle_main(),
+                    TrayCommand::Menu(anchor) => timed.open_tray_menu(anchor),
+                }
+            }
+            let hotkeys: Vec<HotkeyCommand> = hotkey_rx_timer.borrow_mut().try_iter().collect();
+            for command in hotkeys {
+                match command {
+                    HotkeyCommand::ToggleMain => timed.toggle_main(),
+                    HotkeyCommand::QuickNew => timed.new_reminder_from_tray(),
+                }
+            }
+        },
+    );
 
-    ui.show().map_err(|error| format!("无法显示主窗口：{error}"))?;
+    ui.show()
+        .map_err(|error| format!("无法显示主窗口：{error}"))?;
     place_main(ui.window());
     runtime::spawn_scheduler(store, session.wake.clone(), notice_tx, log.clone());
 
     let smoke_timer = slint::Timer::default();
     if smoke {
-        smoke_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(900), || {
-            let _ = slint::quit_event_loop();
-        });
+        smoke_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(900),
+            || {
+                let _ = slint::quit_event_loop();
+            },
+        );
     }
     let center_timer = slint::Timer::default();
     let center_ui = ui.as_weak();
-    center_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(160), move || {
-        if let Some(ui) = center_ui.upgrade() {
-            place_main(ui.window());
-        }
-    });
+    center_timer.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_millis(160),
+        move || {
+            if let Some(ui) = center_ui.upgrade() {
+                place_main(ui.window());
+            }
+        },
+    );
 
     // 跟随系统时定期重探系统深浅色，切换系统主题后自动跟上。
     let theme_timer = slint::Timer::default();
     let theme_session = session.clone();
     let theme_ui = ui.as_weak();
-    theme_timer.start(slint::TimerMode::Repeated, Duration::from_secs(30), move || {
-        if theme_session.theme_mode.get() == ThemeMode::System {
-            if let Some(ui) = theme_ui.upgrade() {
-                apply_theme(&ui, ThemeMode::System);
+    theme_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(30),
+        move || {
+            if theme_session.theme_mode.get() == ThemeMode::System {
+                if let Some(ui) = theme_ui.upgrade() {
+                    apply_theme(&ui, ThemeMode::System);
+                }
             }
-        }
-    });
+        },
+    );
 
     // 更新检查：启动 6 秒后先自动查一次（避开启动高峰），之后每 6 小时查一次。
     let update_first = slint::Timer::default();
     let update_first_session = session.clone();
-    update_first.start(slint::TimerMode::SingleShot, Duration::from_secs(6), move || {
-        update_first_session.check_update(false);
-    });
+    update_first.start(
+        slint::TimerMode::SingleShot,
+        Duration::from_secs(6),
+        move || {
+            update_first_session.check_update(false);
+        },
+    );
     let update_timer = slint::Timer::default();
     let update_session = session.clone();
-    update_timer.start(slint::TimerMode::Repeated, Duration::from_secs(6 * 3600), move || {
-        update_session.check_update(false);
-    });
+    update_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(6 * 3600),
+        move || {
+            update_session.check_update(false);
+        },
+    );
 
     slint::run_event_loop_until_quit().map_err(|error| format!("事件循环退出：{error}"))?;
     log.log("INFO", "退出");
@@ -510,7 +546,7 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
             session.reveal_errors.set(true);
             // 标签色点跟着输入实时变，写完能立刻看到这条会是什么颜色。
             if let Some(ui) = session.ui.upgrade() {
-                ui.set_tag_color(tag_color_of(&ui.get_form_tag().to_string()));
+                ui.set_tag_color(tag_color_of(ui.get_form_tag().as_ref()));
             }
             session.refresh_validation();
         }
@@ -798,34 +834,35 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
     ui.on_minutes_preset({
         let session = session.clone();
         move |minutes| session.preset_minutes(minutes)
-    });        ui.on_revert({
-            let session = session.clone();
-            move || session.revert()
-        });
-        ui.on_quick_create({
-            let session = session.clone();
-            move |title, preset| session.quick_create(title.to_string(), i32::from(preset))
-        });
-        ui.on_at_preset({
-            let session = session.clone();
-            move |index| session.at_preset(i32::from(index))
-        });
-        ui.on_cron_time_changed({
-            let session = session.clone();
-            move |text| session.cron_time_changed(text.to_string())
-        });
-        ui.on_preview_popup({
-            let session = session.clone();
-            move || session.preview_popup()
-        });
-        ui.on_minimize_window({
-            let session = session.clone();
-            move || session.minimize_main()
-        });
-        ui.on_maximize_window({
-            let session = session.clone();
-            move || session.maximize_main()
-        });
+    });
+    ui.on_revert({
+        let session = session.clone();
+        move || session.revert()
+    });
+    ui.on_quick_create({
+        let session = session.clone();
+        move |title, preset| session.quick_create(title.to_string(), preset)
+    });
+    ui.on_at_preset({
+        let session = session.clone();
+        move |index| session.at_preset(index)
+    });
+    ui.on_cron_time_changed({
+        let session = session.clone();
+        move |text| session.cron_time_changed(text.to_string())
+    });
+    ui.on_preview_popup({
+        let session = session.clone();
+        move || session.preview_popup()
+    });
+    ui.on_minimize_window({
+        let session = session.clone();
+        move || session.minimize_main()
+    });
+    ui.on_maximize_window({
+        let session = session.clone();
+        move || session.maximize_main()
+    });
 
     // 托盘不在这里建：XEmbed 那条路在 run() 里已经定下来，StatusNotifier 那条路
     // 要建完再回查总线确认，统一走 session.try_sni_tray()。
@@ -940,11 +977,14 @@ impl Session {
         ui.set_tag_color(tag_color_of(&draft.tag));
         ui.set_sound_label(sound_label(&self.sound_path.borrow()).into());
         ui.set_delete_enabled(self.loaded.borrow().is_some());
-        ui.set_editor_heading(if self.loaded.borrow().is_some() {
-            "编辑提醒"
-        } else {
-            "新建提醒"
-        }.into());
+        ui.set_editor_heading(
+            if self.loaded.borrow().is_some() {
+                "编辑提醒"
+            } else {
+                "新建提醒"
+            }
+            .into(),
+        );
         self.applying.set(false);
         self.sync_skip_ui();
         self.refresh_validation();
@@ -1139,9 +1179,10 @@ impl Session {
             self.toast(&reason);
             return;
         }
-        let previous = draft.id.as_ref().and_then(|id| {
-            store.reminders.iter().find(|item| &item.id == id).cloned()
-        });
+        let previous = draft
+            .id
+            .as_ref()
+            .and_then(|id| store.reminders.iter().find(|item| &item.id == id).cloned());
         // 新建上限只数正常列表；回收站里的条目不占额度。
         let count = store.active_count();
         let reminder = match build_reminder_mapped(&draft, previous.as_ref(), now, count) {
@@ -1218,7 +1259,11 @@ impl Session {
             return;
         }
         if kind == "multi-delete" {
-            let ids = self.pending_batch_ids.borrow_mut().drain(..).collect::<Vec<_>>();
+            let ids = self
+                .pending_batch_ids
+                .borrow_mut()
+                .drain(..)
+                .collect::<Vec<_>>();
             self.soft_delete_many(&ids);
             return;
         }
@@ -1229,7 +1274,11 @@ impl Session {
             return;
         }
         if kind == "purge-selected" {
-            let ids = self.pending_batch_ids.borrow_mut().drain(..).collect::<Vec<_>>();
+            let ids = self
+                .pending_batch_ids
+                .borrow_mut()
+                .drain(..)
+                .collect::<Vec<_>>();
             self.purge_many(&ids);
             return;
         }
@@ -1283,9 +1332,15 @@ impl Session {
             return;
         }
         runtime::poke(&self.wake);
-        self.log.log("INFO", &format!("移入回收站 {deleted} 条提醒"));
+        self.log
+            .log("INFO", &format!("移入回收站 {deleted} 条提醒"));
         // 从编辑页删的：清空编辑区；多选删的：退出多选。
-        if self.loaded.borrow().as_ref().is_some_and(|item| ids.contains(&item.id)) {
+        if self
+            .loaded
+            .borrow()
+            .as_ref()
+            .is_some_and(|item| ids.contains(&item.id))
+        {
             self.show_blank();
         }
         self.exit_multi();
@@ -1324,7 +1379,8 @@ impl Session {
         let mut settings = load_settings(&path);
         settings.trash_keep_days = days;
         if let Err(error) = save_settings(&path, &settings) {
-            self.log.log("ERROR", &format!("回收站设置保存失败：{error}"));
+            self.log
+                .log("ERROR", &format!("回收站设置保存失败：{error}"));
             self.toast("回收站设置未能保存");
         } else {
             self.toast(&format!("回收站保留 {days} 天"));
@@ -1353,7 +1409,9 @@ impl Session {
                 self.toast(&format!("回收站清理了 {count} 条过期提醒"));
             }
             Ok(_) => {}
-            Err(error) => self.log.log("ERROR", &format!("回收站自动清理失败：{error}")),
+            Err(error) => self
+                .log
+                .log("ERROR", &format!("回收站自动清理失败：{error}")),
         }
     }
 
@@ -1406,7 +1464,8 @@ impl Session {
             }
         }
         let ids: Vec<String> = self.rows.iter().map(|row| row.id.to_string()).collect();
-        self.shift_anchor.set(ids.iter().position(|item| item == id));
+        self.shift_anchor
+            .set(ids.iter().position(|item| item == id));
         if let Some(ui) = self.ui.upgrade() {
             ui.set_selected_count(self.multi_count() as i32);
         }
@@ -1420,7 +1479,11 @@ impl Session {
             let current = ids.iter().position(|item| item == id);
             match (current, self.shift_anchor.get()) {
                 (Some(current), Some(anchor)) => {
-                    let (lo, hi) = if anchor <= current { (anchor, current) } else { (current, anchor) };
+                    let (lo, hi) = if anchor <= current {
+                        (anchor, current)
+                    } else {
+                        (current, anchor)
+                    };
                     let mut selected = self.multi_selected.borrow_mut();
                     for item in &ids[lo..=hi] {
                         selected.insert(item.clone());
@@ -1440,7 +1503,8 @@ impl Session {
             if !selected.remove(id) {
                 selected.insert(id.to_string());
             }
-            self.shift_anchor.set(ids.iter().position(|item| item == id));
+            self.shift_anchor
+                .set(ids.iter().position(|item| item == id));
         }
         let _ = ctrl;
         let count = self.multi_count();
@@ -1605,7 +1669,10 @@ impl Session {
             .map(|item| item.title.clone())
             .unwrap_or_default();
         *self.pending_purge.borrow_mut() = Some(id.to_string());
-        self.open_dialog("彻底删除？", &format!("「{title}」将从回收站永久删除，不能恢复。"));
+        self.open_dialog(
+            "彻底删除？",
+            &format!("「{title}」将从回收站永久删除，不能恢复。"),
+        );
         if let Some(ui) = self.ui.upgrade() {
             ui.set_dialog("purge".into());
         }
@@ -1657,9 +1724,7 @@ impl Session {
             return;
         }
         let before = store.reminders.len();
-        store
-            .reminders
-            .retain(|item| !ids.iter().any(|id| *id == item.id));
+        store.reminders.retain(|item| !ids.contains(&item.id));
         let purged = before - store.reminders.len();
         let result = if purged > 0 { store.save() } else { Ok(()) };
         drop(store);
@@ -1749,7 +1814,11 @@ impl Session {
                     ui.set_autostart_on(actual);
                 }
                 if actual == on {
-                    self.toast(if on { "已开启开机自启动" } else { "已关闭开机自启动" });
+                    self.toast(if on {
+                        "已开启开机自启动"
+                    } else {
+                        "已关闭开机自启动"
+                    });
                 } else {
                     self.log.log("WARN", "开机自启动状态与预期不一致");
                     self.toast(if on {
@@ -1760,7 +1829,8 @@ impl Session {
                 }
             }
             Err(error) => {
-                self.log.log("ERROR", &format!("开机自启动设置失败：{error}"));
+                self.log
+                    .log("ERROR", &format!("开机自启动设置失败：{error}"));
                 self.toast(&error);
             }
         }
@@ -1823,8 +1893,12 @@ impl Session {
             Ok(handle) => {
                 *self.hotkey.borrow_mut() = Some(handle);
                 ui.set_hotkey_status(
-                    format!("已启用：{} 呼出主窗口，{} 快速新建", main.text(), quick_new.text())
-                        .into(),
+                    format!(
+                        "已启用：{} 呼出主窗口，{} 快速新建",
+                        main.text(),
+                        quick_new.text()
+                    )
+                    .into(),
                 );
             }
             Err(message) => {
@@ -1849,7 +1923,8 @@ impl Session {
         let mut settings = load_settings(&path);
         settings.hotkey_enabled = on;
         if let Err(error) = save_settings(&path, &settings) {
-            self.log.log("ERROR", &format!("快捷键设置保存失败：{error}"));
+            self.log
+                .log("ERROR", &format!("快捷键设置保存失败：{error}"));
             self.toast("快捷键设置未能保存");
             return;
         }
@@ -1887,7 +1962,8 @@ impl Session {
             HotkeySlot::QuickNew => settings.hotkey_new = value.clone(),
         }
         if let Err(error) = save_settings(&path, &settings) {
-            self.log.log("ERROR", &format!("快捷键设置保存失败：{error}"));
+            self.log
+                .log("ERROR", &format!("快捷键设置保存失败：{error}"));
             self.toast("快捷键设置未能保存");
             return;
         }
@@ -1895,7 +1971,10 @@ impl Session {
         let (main, quick_new) = self.hotkeys();
         ui.set_hotkey_main_text(main.text().into());
         ui.set_hotkey_new_text(quick_new.text().into());
-        self.log.log("INFO", &format!("组合键改为 {} = {value}", slot_name(which)));
+        self.log.log(
+            "INFO",
+            &format!("组合键改为 {} = {value}", slot_name(which)),
+        );
         if ui.get_hotkey_on() {
             self.sync_hotkey(true);
         }
@@ -1908,7 +1987,8 @@ impl Session {
         settings.hotkey_main = default_main().text();
         settings.hotkey_new = default_new().text();
         if let Err(error) = save_settings(&path, &settings) {
-            self.log.log("ERROR", &format!("快捷键设置保存失败：{error}"));
+            self.log
+                .log("ERROR", &format!("快捷键设置保存失败：{error}"));
             self.toast("快捷键设置未能保存");
             return;
         }
@@ -2050,7 +2130,7 @@ impl Session {
         let tx = self.update_tx.clone();
         std::thread::spawn(move || {
             let outcome = crate::update::fetch_manifest(&url).map(|manifest| {
-                if is_newer(&manifest.version, env!("CARGO_PKG_VERSION")) {
+                if is_newer(&manifest.version, reminder_core::VERSION) {
                     Some(manifest)
                 } else {
                     None
@@ -2104,7 +2184,11 @@ impl Session {
         };
         self.log.log(
             "INFO",
-            &format!("准备安装 v{}：{}", self.update_version.borrow(), binary.display()),
+            &format!(
+                "准备安装 v{}：{}",
+                self.update_version.borrow(),
+                binary.display()
+            ),
         );
         if let Err(error) = crate::update::replace_and_restart(&binary) {
             self.log.log("ERROR", &format!("安装更新失败：{error}"));
@@ -2143,7 +2227,7 @@ impl Session {
                     Ok(None) => {
                         if let Some(ui) = self.ui.upgrade() {
                             ui.set_update_text(
-                                format!("已是最新版本 v{}", env!("CARGO_PKG_VERSION")).into(),
+                                format!("已是最新版本 v{}", reminder_core::VERSION).into(),
                             );
                             ui.set_update_ready(false);
                         }
@@ -2167,7 +2251,11 @@ impl Session {
                         *self.pending_archive.borrow_mut() = Some(path.clone());
                         if let Some(ui) = self.ui.upgrade() {
                             ui.set_update_text(
-                                format!("v{} 已下载，点「安装并重启」替换当前程序", self.update_version.borrow()).into(),
+                                format!(
+                                    "v{} 已下载，点「安装并重启」替换当前程序",
+                                    self.update_version.borrow()
+                                )
+                                .into(),
                             );
                             ui.set_install_ready(true);
                         }
@@ -2309,7 +2397,8 @@ impl Session {
     fn finish_export(&self, result: Result<PathBuf, String>, what: &str) {
         match result {
             Ok(path) => {
-                self.log.log("INFO", &format!("导出{what}：{}", path.display()));
+                self.log
+                    .log("INFO", &format!("导出{what}：{}", path.display()));
                 // 打开目录方便用户把文件拖走；打不开也不算失败，路径已经写在提示里。
                 if let Some(dir) = path.parent() {
                     let _ = crate::update::open_in_file_manager(dir);
@@ -2329,7 +2418,10 @@ impl Session {
     fn write_export(&self, extension: &str, content: &str) -> Result<PathBuf, String> {
         let dir = self.data_dir.join("export");
         fs::create_dir_all(&dir).map_err(|error| format!("无法创建导出目录：{error}"))?;
-        let name = format!("reminders-{}.{extension}", Local::now().format("%Y%m%d-%H%M%S"));
+        let name = format!(
+            "reminders-{}.{extension}",
+            Local::now().format("%Y%m%d-%H%M%S")
+        );
         let path = dir.join(&name);
         fs::write(&path, content).map_err(|error| format!("写入 {name} 失败：{error}"))?;
         Ok(path)
@@ -2377,7 +2469,10 @@ impl Session {
                 self.refresh_list();
                 self.log.log(
                     "INFO",
-                    &format!("导入 {added} 条、跳过 {skipped} 条，来源 {}", path.display()),
+                    &format!(
+                        "导入 {added} 条、跳过 {skipped} 条，来源 {}",
+                        path.display()
+                    ),
                 );
                 let message = if skipped > 0 {
                     format!("已导入 {added} 条，跳过 {skipped} 条（已存在或在回收站）")
@@ -2636,8 +2731,14 @@ impl Session {
         ui.set_tag_chips(ModelRc::new(VecModel::from(tag_chips)));
         ui.set_tag_filter(tag_filter.clone().unwrap_or_default().into());
 
-        let pending = active.iter().filter(|item| bucket(item) == "pending").count();
-        let paused = active.iter().filter(|item| bucket(item) == "paused").count();
+        let pending = active
+            .iter()
+            .filter(|item| bucket(item) == "pending")
+            .count();
+        let paused = active
+            .iter()
+            .filter(|item| bucket(item) == "paused")
+            .count();
         let total = active.len();
         let trash_total = store.reminders.len() - total;
         let today = now.date_naive();
@@ -2652,7 +2753,10 @@ impl Session {
                         .is_some_and(|ms| millis_to_local(ms).date_naive() == today)
             })
             .count();
-        let today_done = active.iter().filter(|item| item.acknowledged_on(now)).count();
+        let today_done = active
+            .iter()
+            .filter(|item| item.acknowledged_on(now))
+            .count();
         let due_today = active
             .iter()
             .filter(|item| bucket(item) == "pending")
@@ -2691,8 +2795,7 @@ impl Session {
                 .iter()
                 .map(|item| {
                     let deleted_at = item.deleted_at_ms.unwrap_or(now_ms);
-                    let remain_days =
-                        keep_days - (now_ms - deleted_at).max(0) / 86_400_000;
+                    let remain_days = keep_days - (now_ms - deleted_at).max(0) / 86_400_000;
                     let deleted_at_text = if remain_days <= 0 {
                         "今天内自动清除".to_string()
                     } else {
@@ -2735,7 +2838,9 @@ impl Session {
                 .iter()
                 .filter(|item| filter == "all" || group_key(item, by_time, now) == filter)
                 .filter(|item| {
-                    tag_filter.as_deref().is_none_or(|tag| item.tag.as_deref() == Some(tag))
+                    tag_filter
+                        .as_deref()
+                        .is_none_or(|tag| item.tag.as_deref() == Some(tag))
                 })
                 .filter(|item| search.is_empty() || contains_query(item, &search))
                 .collect();
@@ -2746,7 +2851,10 @@ impl Session {
                     .then(left.title.cmp(&right.title))
             });
             // 分组标题与计数按当前排列方式现算：每组条数是真实行数，不会和标题上的数字对不上。
-            let keys: Vec<&'static str> = items.iter().map(|item| group_key(item, by_time, now)).collect();
+            let keys: Vec<&'static str> = items
+                .iter()
+                .map(|item| group_key(item, by_time, now))
+                .collect();
             let mut counts: HashMap<&str, usize> = HashMap::new();
             for key in &keys {
                 *counts.entry(key).or_default() += 1;
@@ -2817,21 +2925,27 @@ impl Session {
         drop(store);
         sync_rows(&self.rows, rows);
         ui.set_timeline(ModelRc::new(VecModel::from(timeline_rows)));
-        let missed = timeline.iter().filter(|entry| entry.kind == "missed").count();
+        let missed = timeline
+            .iter()
+            .filter(|entry| entry.kind == "missed")
+            .count();
         ui.set_missed_count(missed.to_string().into());
         ui.set_records(ModelRc::new(VecModel::from(record_list)));
         ui.set_list_empty(visible == 0);
-        ui.set_empty_text(if trash_mode {
-            if trash_total == 0 {
-                "回收站是空的。删除的提醒会先放在这里，可随时恢复。"
+        ui.set_empty_text(
+            if trash_mode {
+                if trash_total == 0 {
+                    "回收站是空的。删除的提醒会先放在这里，可随时恢复。"
+                } else {
+                    "没有匹配的提醒"
+                }
+            } else if total == 0 {
+                "还没有提醒。点击「新建提醒」创建第一条。"
             } else {
                 "没有匹配的提醒"
             }
-        } else if total == 0 {
-            "还没有提醒。点击「新建提醒」创建第一条。"
-        } else {
-            "没有匹配的提醒"
-        }.into());
+            .into(),
+        );
         ui.set_count_text(visible.to_string().into());
     }
 
@@ -2931,8 +3045,12 @@ impl Session {
             notice.body.clone()
         };
         match crate::notify::send(&notice.title, &body) {
-            Ok(()) => self.log.log("INFO", &format!("已发送系统通知兜底 id={}", notice.id)),
-            Err(error) => self.log.log("WARN", &format!("系统通知兜底未送达：{error}")),
+            Ok(()) => self
+                .log
+                .log("INFO", &format!("已发送系统通知兜底 id={}", notice.id)),
+            Err(error) => self
+                .log
+                .log("WARN", &format!("系统通知兜底未送达：{error}")),
         }
     }
 
@@ -2984,7 +3102,6 @@ impl Session {
         let reminder_id = notice.id.clone();
         popup.on_snooze({
             let session = session_for_snooze.clone();
-            let id = id;
             let popups = popups.clone();
             let reminder_id = reminder_id.clone();
             move |minutes| {
@@ -2994,14 +3111,15 @@ impl Session {
         });
         popup.on_snooze_tomorrow({
             let session = session_for_snooze.clone();
-            let id = id;
             let popups = popups.clone();
             let reminder_id = reminder_id.clone();
             move || {
                 let now = Local::now();
-                let minutes = u32::try_from(minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 })
-                    .unwrap_or(5)
-                    .max(1);
+                let minutes = u32::try_from(
+                    minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 },
+                )
+                .unwrap_or(5)
+                .max(1);
                 session.apply_snooze(&reminder_id, minutes);
                 dismiss_popup(&popups, id, true);
             }
@@ -3010,7 +3128,8 @@ impl Session {
             let popups = popups.clone();
             move || {
                 let slots = popups.borrow();
-                let mut ordered: Vec<&PopupSlot> = slots.iter().filter(|slot| slot.id != id).collect();
+                let mut ordered: Vec<&PopupSlot> =
+                    slots.iter().filter(|slot| slot.id != id).collect();
                 ordered.sort_by_key(|slot| slot.id);
                 if let Some(next) = ordered.first() {
                     let _ = next.window.show();
@@ -3038,12 +3157,16 @@ impl Session {
         for delay in [80u64, 280] {
             let timer = slint::Timer::default();
             let weak = weak.clone();
-            timer.start(slint::TimerMode::SingleShot, Duration::from_millis(delay), move || {
-                if let Some(popup) = weak.upgrade() {
-                    place_window(popup.window(), index, 440, 540, true, true);
-                    pin_popup(popup.window());
-                }
-            });
+            timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(delay),
+                move || {
+                    if let Some(popup) = weak.upgrade() {
+                        place_window(popup.window(), index, 440, 540, true, true);
+                        pin_popup(popup.window());
+                    }
+                },
+            );
             timers.push(timer);
         }
         // 未确认再响：弹窗一直没被处理时，每隔 repeat_minutes 分钟再响一次并重新置顶。
@@ -3059,9 +3182,15 @@ impl Session {
                 slint::TimerMode::Repeated,
                 Duration::from_secs(u64::from(repeat_minutes) * 60),
                 move || {
-                    let Some(popup) = weak_popup.upgrade() else { return };
-                    let Some(session) = weak_session.upgrade() else { return };
-                    session.log.log("INFO", &format!("提醒未确认，再次响铃：{title}"));
+                    let Some(popup) = weak_popup.upgrade() else {
+                        return;
+                    };
+                    let Some(session) = weak_session.upgrade() else {
+                        return;
+                    };
+                    session
+                        .log
+                        .log("INFO", &format!("提醒未确认，再次响铃：{title}"));
                     if let Err(error) = session.player.play_reminder(sound_enabled, &sound_path) {
                         session.log.log("WARN", &format!("铃声未播放：{error}"));
                     }
@@ -3071,10 +3200,17 @@ impl Session {
             );
             timers.push(timer);
         }
-        if let Err(error) = self.player.play_reminder(notice.sound_enabled, &notice.sound_path) {
+        if let Err(error) = self
+            .player
+            .play_reminder(notice.sound_enabled, &notice.sound_path)
+        {
             self.log.log("WARN", &format!("铃声未播放：{error}"));
         }
-        self.popups.borrow_mut().push(PopupSlot { id, window: popup, _timers: timers });
+        self.popups.borrow_mut().push(PopupSlot {
+            id,
+            window: popup,
+            _timers: timers,
+        });
     }
 
     fn hide_main(&self) {
@@ -3101,7 +3237,8 @@ impl Session {
         let mut settings = load_settings(&path);
         settings.close_to_tray = on;
         if let Err(error) = save_settings(&path, &settings) {
-            self.log.log("ERROR", &format!("关闭行为设置保存失败：{error}"));
+            self.log
+                .log("ERROR", &format!("关闭行为设置保存失败：{error}"));
             self.toast("关闭行为设置未能保存");
             return;
         }
@@ -3109,7 +3246,17 @@ impl Session {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_close_to_tray_on(on);
         }
-        self.log.log("INFO", &format!("关闭按钮行为：{}", if on { "隐藏到托盘" } else { "退出程序" }));
+        self.log.log(
+            "INFO",
+            &format!(
+                "关闭按钮行为：{}",
+                if on {
+                    "隐藏到托盘"
+                } else {
+                    "退出程序"
+                }
+            ),
+        );
         self.toast(if on {
             "关闭窗口时将隐藏到托盘"
         } else {
@@ -3176,7 +3323,10 @@ impl Session {
             return;
         }
         self.reveal_main();
-        self.open_dialog("退出桌面提醒？", "还有待触发的提醒，退出后将不会再按时提醒。");
+        self.open_dialog(
+            "退出桌面提醒？",
+            "还有待触发的提醒，退出后将不会再按时提醒。",
+        );
         if let Some(ui) = self.ui.upgrade() {
             ui.set_dialog("quit".into());
         }
@@ -3228,8 +3378,7 @@ impl Session {
             }
             Err(error) => {
                 self.tray_retries.set(self.tray_retries.get() + 1);
-                self.log
-                    .log("WARN", &format!("系统托盘创建失败：{error}"));
+                self.log.log("WARN", &format!("系统托盘创建失败：{error}"));
                 self.refresh_tray_status();
             }
         }
@@ -3274,11 +3423,14 @@ impl Session {
             self.tray_retries.set(self.tray_retries.get() + 1);
             let retries = self.tray_retries.get();
             if retries == 1 {
-                self.log
-                    .log("WARN", "StatusNotifier 托盘注册失败：会话里没有托盘宿主，先每 20 秒重试");
+                self.log.log(
+                    "WARN",
+                    "StatusNotifier 托盘注册失败：会话里没有托盘宿主，先每 20 秒重试",
+                );
             } else if retries >= TRAY_RETRY_MAX {
                 // 试了十分钟都没挂上，这个会话大概真的没有托盘宿主，不再轮询。
-                self.log.log("WARN", "会话内始终没有托盘宿主，托盘图标不可用");
+                self.log
+                    .log("WARN", "会话内始终没有托盘宿主，托盘图标不可用");
             }
         }
         self.refresh_tray_status();
@@ -3289,7 +3441,9 @@ impl Session {
         let kind = self.session_kind.get().label();
         let text = match self.tray_kind.get() {
             TrayKind::XEmbed => format!("当前会话：{kind} · 托盘图标已嵌入系统托盘"),
-            TrayKind::StatusNotifier => format!("当前会话：{kind} · 已注册 StatusNotifier 托盘图标"),
+            TrayKind::StatusNotifier => {
+                format!("当前会话：{kind} · 已注册 StatusNotifier 托盘图标")
+            }
             TrayKind::Native => format!("当前会话：{kind} · 已注册系统托盘图标"),
             TrayKind::None => {
                 // 没有托盘时窗口藏起来就没人能叫回来了，好在单实例唤回仍然有效。
@@ -3327,7 +3481,10 @@ impl Session {
             .filter(|ms| *ms > now)
             .min();
         match next_snooze {
-            Some(ms) => format!("稍后提醒将于 {} 再次提醒", millis_to_local(ms).format("%H:%M")),
+            Some(ms) => format!(
+                "稍后提醒将于 {} 再次提醒",
+                millis_to_local(ms).format("%H:%M")
+            ),
             None => "桌面提醒 · 后台运行中".to_string(),
         }
     }
@@ -3387,7 +3544,10 @@ impl Session {
                 }
                 drop(store);
                 runtime::poke(&self.wake);
-                self.log.log("INFO", &format!("稍后提醒 id={reminder_id} minutes={minutes}"));
+                self.log.log(
+                    "INFO",
+                    &format!("稍后提醒 id={reminder_id} minutes={minutes}"),
+                );
                 if let Some(ui) = self.ui.upgrade() {
                     ui.set_status_text(format!("将在 {minutes} 分钟后再次提醒").into());
                 }
@@ -3440,7 +3600,7 @@ impl Session {
         let minutes = match preset {
             2000 => minutes_until(now, 20, 0),
             900 => minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 },
-            other => i64::try_from(other).unwrap_or(1),
+            other => i64::from(other),
         }
         .max(1);
         let mut draft = Draft::blank();
@@ -3472,7 +3632,10 @@ impl Session {
         drop(store);
         runtime::poke(&self.wake);
         self.refresh_list();
-        self.log.log("INFO", &format!("快速创建 id={} minutes={minutes}", reminder.id));
+        self.log.log(
+            "INFO",
+            &format!("快速创建 id={} minutes={minutes}", reminder.id),
+        );
     }
 
     /// 指定时间页的快捷时间：0=今晚 20:00，1=今晚 21:00，2=明早 9:00，3=下周一 9:00。
@@ -3527,7 +3690,8 @@ impl Session {
         }
         self.reveal_errors.set(true);
         self.refresh_validation();
-        self.log.log("INFO", &format!("Cron 时间调整为 {expression}"));
+        self.log
+            .log("INFO", &format!("Cron 时间调整为 {expression}"));
     }
 
     /// 「预览弹窗」：用当前草稿拼一条提醒，直接弹一次看效果。
@@ -3649,7 +3813,8 @@ impl Session {
             .max(1.0) as f32;
         let menu_w = (xembed_tray::MENU_W as f32 * scale).round() as i32;
         let menu_h = (xembed_tray::MENU_H as f32 * scale).round() as i32;
-        menu.window().set_size(slint::PhysicalSize::new(menu_w as u32, menu_h as u32));
+        menu.window()
+            .set_size(slint::PhysicalSize::new(menu_w as u32, menu_h as u32));
         let (x, y) = xembed_tray::tray_menu_origin(&anchor, menu_w, menu_h);
         let position = slint::PhysicalPosition::new(x, y);
         menu.window().set_position(position);
@@ -3698,7 +3863,9 @@ impl Session {
                 }
                 match store.upsert(reminder) {
                     Ok(()) => added += 1,
-                    Err(error) => self.log.log("WARN", &format!("命令行提醒保存失败：{error}")),
+                    Err(error) => self
+                        .log
+                        .log("WARN", &format!("命令行提醒保存失败：{error}")),
                 }
             }
         }
@@ -3719,7 +3886,9 @@ impl Session {
         let offset = now.offset().fix().local_minus_utc();
         let sign = if offset >= 0 { '+' } else { '-' };
         let offset = offset.abs();
-        ui.set_zone_text(format!("UTC{sign}{:02}:{:02}", offset / 3600, (offset % 3600) / 60).into());
+        ui.set_zone_text(
+            format!("UTC{sign}{:02}:{:02}", offset / 3600, (offset % 3600) / 60).into(),
+        );
     }
 
     fn toast(&self, message: &str) {
@@ -3733,7 +3902,10 @@ impl Session {
 fn dismiss_popup(popups: &Rc<RefCell<Vec<PopupSlot>>>, id: u64, hide: bool) {
     let weak = {
         let slots = popups.borrow();
-        slots.iter().find(|slot| slot.id == id).map(|slot| slot.window.as_weak())
+        slots
+            .iter()
+            .find(|slot| slot.id == id)
+            .map(|slot| slot.window.as_weak())
     };
     let popups = popups.clone();
     slint::Timer::single_shot(Duration::from_millis(0), move || {
@@ -3763,7 +3935,9 @@ fn show_report(ui: &MainWindow, report: &Report) {
     let lines: Vec<PreviewLine> = report
         .preview
         .iter()
-        .map(|text| PreviewLine { text: text.clone().into() })
+        .map(|text| PreviewLine {
+            text: text.clone().into(),
+        })
         .collect();
     ui.set_preview_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
     let next = if report.preview.is_empty() {
@@ -3806,7 +3980,10 @@ fn history_text(loaded: Option<&Reminder>) -> String {
     let Some(ms) = loaded.and_then(|item| item.last_fired_at_ms) else {
         return String::new();
     };
-    format!("上次触发：{}", format_point(millis_to_local(ms), Local::now(), true))
+    format!(
+        "上次触发：{}",
+        format_point(millis_to_local(ms), Local::now(), true)
+    )
 }
 
 fn build_reminder_mapped(
@@ -3851,8 +4028,13 @@ fn read_log_tail(path: &Path) -> String {
 
 /// 备份文件名形如 reminders-20260101-120000123.json，显示时转成可读时间。
 fn backup_label(path: &Path) -> String {
-    let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    let stamp = name.trim_start_matches("reminders-").trim_end_matches(".json");
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let stamp = name
+        .trim_start_matches("reminders-")
+        .trim_end_matches(".json");
     let parsed = chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S%3f")
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%d-%H%M%S"));
     match parsed {
@@ -3867,7 +4049,10 @@ fn lock_store(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
 
 fn sync_rows(model: &VecModel<ReminderRow>, rows: Vec<ReminderRow>) {
     let same = model.row_count() == rows.len()
-        && model.iter().zip(rows.iter()).all(|(left, right)| left.id == right.id);
+        && model
+            .iter()
+            .zip(rows.iter())
+            .all(|(left, right)| left.id == right.id);
     if same {
         for (index, row) in rows.into_iter().enumerate() {
             model.set_row_data(index, row);
@@ -3882,7 +4067,9 @@ fn contains_query(reminder: &Reminder, query: &str) -> bool {
         || reminder.body.to_lowercase().contains(query)
         || reminder.tag_text().to_lowercase().contains(query)
         || match &reminder.schedule {
-            reminder_core::Schedule::Cron { expression, .. } => expression.to_lowercase().contains(query),
+            reminder_core::Schedule::Cron { expression, .. } => {
+                expression.to_lowercase().contains(query)
+            }
             _ => false,
         }
 }
@@ -3965,7 +4152,10 @@ fn order_within(
     now: chrono::DateTime<Local>,
 ) -> std::cmp::Ordering {
     if left.status == Status::Fired && right.status == Status::Fired {
-        right.last_fired_at_ms.unwrap_or(0).cmp(&left.last_fired_at_ms.unwrap_or(0))
+        right
+            .last_fired_at_ms
+            .unwrap_or(0)
+            .cmp(&left.last_fired_at_ms.unwrap_or(0))
     } else {
         next_millis(left, now).cmp(&next_millis(right, now))
     }
@@ -3989,7 +4179,9 @@ fn minutes_until(now: DateTime<Local>, hour: u32, minute: u32) -> i64 {
         chrono::LocalResult::None => {
             let shifted = naive + chrono::Duration::hours(1);
             match Local.from_local_datetime(&shifted) {
-                chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => value,
+                chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => {
+                    value
+                }
                 chrono::LocalResult::None => return 60,
             }
         }
@@ -4015,7 +4207,9 @@ fn today_date(now: DateTime<Local>) -> String {
 }
 
 fn tomorrow_date(now: DateTime<Local>) -> String {
-    (now + chrono::Duration::days(1)).format("%Y-%m-%d").to_string()
+    (now + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string()
 }
 
 fn next_monday_date(now: DateTime<Local>) -> String {
@@ -4037,7 +4231,10 @@ fn sound_label(path: &str) -> String {
 
 fn is_audio(path: &Path) -> bool {
     matches!(
-        path.extension().and_then(|ext| ext.to_str()).map(|ext| ext.to_ascii_lowercase()).as_deref(),
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
         Some("wav" | "mp3" | "ogg" | "flac")
     )
 }
@@ -4091,7 +4288,7 @@ fn place_window(
             winit::window::WindowLevel::Normal
         });
         if on_top {
-            let _ = winit_window.request_user_attention(Some(winit::window::UserAttentionType::Critical));
+            winit_window.request_user_attention(Some(winit::window::UserAttentionType::Critical));
         }
         // 提醒弹窗优先放到光标所在的显示器；Wayland 没有全局光标坐标（cursor_point 返回 None），
         // 主窗口本身则固定跟随系统主屏，不受光标移动影响。
@@ -4187,8 +4384,7 @@ fn pin_popup(window: &slint::Window) {
             _ => None,
         }
     })
-    .flatten()
-    else {
+    .flatten() else {
         return;
     };
     use x11rb::connection::Connection;
@@ -4257,10 +4453,13 @@ fn select_backend() -> Result<(), String> {
         .with_window_attributes_hook(tray_popup_attributes)
         .build()
         .map_err(|error| format!("无法初始化窗口：{error}"))?;
-    slint::platform::set_platform(Box::new(backend)).map_err(|error| format!("无法初始化窗口：{error}"))
+    slint::platform::set_platform(Box::new(backend))
+        .map_err(|error| format!("无法初始化窗口：{error}"))
 }
 
-fn tray_popup_attributes(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn tray_popup_attributes(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
     if !TRAY_POPUP.with(Cell::get) {
         return attributes;
     }
@@ -4268,15 +4467,17 @@ fn tray_popup_attributes(attributes: winit::window::WindowAttributes) -> winit::
     popup_window(attributes)
 }
 
-fn popup_window(attributes: winit::window::WindowAttributes) -> winit::window::WindowAttributes {
+fn popup_window(
+    // X11 分支会重新赋值；其它平台原样返回，这里不需要 mut。
+    #[allow(unused_mut)] mut attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         use winit::platform::x11::{WindowAttributesExtX11, WindowType};
-        return attributes
+        attributes = attributes
             .with_override_redirect(true)
             .with_x11_window_type(vec![WindowType::PopupMenu])
             .with_decorations(false);
     }
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
     attributes
 }

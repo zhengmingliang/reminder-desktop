@@ -62,12 +62,7 @@ pub fn download(manifest: &Manifest, data_dir: &Path) -> Result<PathBuf, String>
 /// 从 url 里取文件名，去掉 query 和 fragment。
 fn file_name_of(url: &str) -> String {
     let trimmed = url.split(['?', '#']).next().unwrap_or(url);
-    trimmed
-        .rsplit('/')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_string()
+    trimmed.rsplit('/').next().unwrap_or("").trim().to_string()
 }
 
 /// 打开发布包，把里面的可执行文件取出来放到 dest 下，返回它的路径。
@@ -112,7 +107,11 @@ fn run_quiet(program: &str, args: [&str; 4]) -> Result<(), String> {
 
 /// 在解压目录里找可执行文件（包里可能套了一层目录）。
 fn find_binary(dir: &Path) -> Option<PathBuf> {
-    let wanted = if cfg!(windows) { "reminder-desktop.exe" } else { "reminder-desktop" };
+    let wanted = if cfg!(windows) {
+        "reminder-desktop.exe"
+    } else {
+        "reminder-desktop"
+    };
     let mut stack = vec![dir.to_path_buf()];
     while let Some(current) = stack.pop() {
         let Ok(entries) = fs::read_dir(&current) else {
@@ -134,7 +133,8 @@ fn find_binary(dir: &Path) -> Option<PathBuf> {
 /// 步骤：把正在运行的这个先改名留一份 .old（失败可手动换回来），再把新文件放到原位置，
 /// 接着拉起新进程（带 --after-update），最后自己退出。
 pub fn replace_and_restart(new_binary: &Path) -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|error| format!("找不到当前程序路径：{error}"))?;
+    let current =
+        std::env::current_exe().map_err(|error| format!("找不到当前程序路径：{error}"))?;
     let backup = backup_path(&current);
     let _ = fs::remove_file(&backup);
     fs::rename(&current, &backup)
@@ -169,7 +169,11 @@ pub fn replace_and_restart(new_binary: &Path) -> Result<(), String> {
 
 /// 旧版本的备份名：reminder-desktop.old（Windows 保留 .exe 前的部分）。
 fn backup_path(current: &Path) -> PathBuf {
-    let mut name = current.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
+    let mut name = current
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default()
+        .to_string();
     if let Some(stem) = name.strip_suffix(".exe") {
         name = format!("{stem}.old.exe");
     } else {
@@ -253,11 +257,11 @@ mod tests {
 
     #[test]
     fn file_name_strips_query_and_fragment() {
-        assert_eq!(file_name_of("https://e/a/b/reminder.tar.gz"), "reminder.tar.gz");
         assert_eq!(
-            file_name_of("https://e/x.zip?token=abc#frag"),
-            "x.zip"
+            file_name_of("https://e/a/b/reminder.tar.gz"),
+            "reminder.tar.gz"
         );
+        assert_eq!(file_name_of("https://e/x.zip?token=abc#frag"), "x.zip");
         assert_eq!(file_name_of("no-slash"), "no-slash");
     }
 

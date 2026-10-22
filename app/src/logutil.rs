@@ -13,7 +13,10 @@ impl Logger {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        Self { path, file: Mutex::new(()) }
+        Self {
+            path,
+            file: Mutex::new(()),
+        }
     }
 
     pub fn log(&self, level: &str, message: &str) {
@@ -33,7 +36,11 @@ impl Logger {
                 let _ = fs::rename(&self.path, rotated);
             }
         }
-        if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&self.path) {
+        if let Ok(mut file) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+        {
             let _ = file.write_all(line.as_bytes());
         }
     }

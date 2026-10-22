@@ -85,7 +85,10 @@ pub fn verify_sha256_bytes(bytes: &[u8], expected: &str) -> Result<(), String> {
 
 /// 校验文件 sha256 是否与清单一致。
 pub fn verify_sha256(path: &Path, expected: &str) -> Result<(), String> {
-    verify_sha256_bytes(&std::fs::read(path).map_err(|error| format!("读取下载文件失败：{error}"))?, expected)
+    verify_sha256_bytes(
+        &std::fs::read(path).map_err(|error| format!("读取下载文件失败：{error}"))?,
+        expected,
+    )
 }
 
 #[cfg(test)]
@@ -94,7 +97,8 @@ mod tests {
 
     #[test]
     fn parses_a_manifest_and_rejects_missing_fields() {
-        let good = r#"{"version":"1.1.0","notes":"修了些问题","url":"https://e/x.tar.gz","sha256":"abc"}"#;
+        let good =
+            r#"{"version":"1.1.0","notes":"修了些问题","url":"https://e/x.tar.gz","sha256":"abc"}"#;
         let manifest = parse_manifest(good.as_bytes()).unwrap();
         assert_eq!(manifest.version, "1.1.0");
         assert_eq!(manifest.sha256, "abc");

@@ -7,4 +7,7 @@ lto = "thin"
 codegen-units = 1
 strip = true
 opt-level = "s"
-panic = "abort"
+# 调度线程用 catch_unwind 兜底，一旦某次触发计算 panic 就记日志继续跑。
+# abort 会让这个兜底在发布版里彻底失效，因此这里必须是 unwind；
+# 体积代价只有几十 KB，换的是「一次异常不会带走整个提醒进程」。
+panic = "unwind"

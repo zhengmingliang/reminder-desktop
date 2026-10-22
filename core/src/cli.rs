@@ -42,7 +42,8 @@ pub fn parse_add(args: &[String], now: DateTime<Local>) -> Result<Draft, String>
     }
     draft.title = title;
 
-    let chosen = usize::from(delay.is_some()) + usize::from(at.is_some()) + usize::from(cron.is_some());
+    let chosen =
+        usize::from(delay.is_some()) + usize::from(at.is_some()) + usize::from(cron.is_some());
     if chosen == 0 {
         return Err("请用 --in、--at 或 --cron 指定触发时间".into());
     }
@@ -118,7 +119,10 @@ fn resolve_at(spec: &str, now: DateTime<Local>) -> Result<(String, String), Stri
     } else {
         today + Duration::days(1)
     };
-    Ok((date.format("%Y-%m-%d").to_string(), time.format("%H:%M").to_string()))
+    Ok((
+        date.format("%Y-%m-%d").to_string(),
+        time.format("%H:%M").to_string(),
+    ))
 }
 
 pub const ADD_REQUEST_FILE: &str = "add.request";
@@ -184,7 +188,11 @@ mod tests {
 
     #[test]
     fn add_joins_unquoted_title_words_and_takes_body() {
-        let draft = parse_add(&args(&["喝", "水", "--in", "30", "--body", "多喝点"]), now()).unwrap();
+        let draft = parse_add(
+            &args(&["喝", "水", "--in", "30", "--body", "多喝点"]),
+            now(),
+        )
+        .unwrap();
         assert_eq!(draft.title, "喝 水");
         assert_eq!(draft.minutes, "30");
         assert_eq!(draft.body, "多喝点");

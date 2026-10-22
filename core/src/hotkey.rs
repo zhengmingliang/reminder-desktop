@@ -159,7 +159,10 @@ mod tests {
         assert_eq!(hotkey.text(), "Ctrl+Alt+R");
 
         // 大小写与空格不敏感，回显统一成标准写法。
-        assert_eq!(parse_hotkey(" ctrl + shift + f5 ").unwrap().text(), "Ctrl+Shift+F5");
+        assert_eq!(
+            parse_hotkey(" ctrl + shift + f5 ").unwrap().text(),
+            "Ctrl+Shift+F5"
+        );
         assert_eq!(parse_hotkey("Win+Space").unwrap().text(), "Win+Space");
         assert_eq!(parse_hotkey("Alt+1").unwrap().key, HotkeyKey::Char('1'));
     }

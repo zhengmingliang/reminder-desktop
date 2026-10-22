@@ -53,9 +53,11 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
         let path = entry_path()?;
         if on {
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent).map_err(|error| format!("无法创建自启动目录：{error}"))?;
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("无法创建自启动目录：{error}"))?;
             }
-            fs::write(&path, entry_text(&exe)).map_err(|error| format!("无法写入自启动文件：{error}"))
+            fs::write(&path, entry_text(&exe))
+                .map_err(|error| format!("无法写入自启动文件：{error}"))
         } else {
             match fs::remove_file(&path) {
                 Ok(()) => Ok(()),
@@ -84,7 +86,9 @@ fn entry_path() -> Result<PathBuf, String> {
 
 #[cfg(target_os = "macos")]
 fn entry_path() -> Result<PathBuf, String> {
-    Ok(home()?.join("Library/LaunchAgents").join(format!("{LABEL}.plist")))
+    Ok(home()?
+        .join("Library/LaunchAgents")
+        .join(format!("{LABEL}.plist")))
 }
 
 #[cfg(target_os = "linux")]
@@ -135,7 +139,10 @@ mod tests {
 
     #[test]
     fn desktop_exec_quotes_and_escapes_path() {
-        assert_eq!(desktop_exec("/opt/My App/reminder"), "\"/opt/My App/reminder\"");
+        assert_eq!(
+            desktop_exec("/opt/My App/reminder"),
+            "\"/opt/My App/reminder\""
+        );
         assert_eq!(desktop_exec("/a\"b$c%d"), "\"/a\\\"b\\$c%%d\"");
     }
 
@@ -149,7 +156,8 @@ mod tests {
 
         super::set_enabled(true).unwrap();
         assert!(super::is_enabled());
-        let text = std::fs::read_to_string(home.join(".config/autostart/reminder-desktop.desktop")).unwrap();
+        let text = std::fs::read_to_string(home.join(".config/autostart/reminder-desktop.desktop"))
+            .unwrap();
         assert!(text.contains("Exec=\""));
         super::set_enabled(false).unwrap();
         assert!(!super::is_enabled());

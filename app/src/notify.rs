@@ -11,8 +11,7 @@ pub fn enabled() -> bool {
         return true;
     }
     // 排查用：任意会话下强制开启。
-    std::env::var("REMINDER_SYSTEM_NOTIFY")
-        .is_ok_and(|value| value == "1" || value == "always")
+    std::env::var("REMINDER_SYSTEM_NOTIFY").is_ok_and(|value| value == "1" || value == "always")
 }
 
 /// 发送一条系统通知。失败返回错误说明，由调用方记日志，不影响弹窗本身。
@@ -39,7 +38,10 @@ fn send_linux(title: &str, body: &str) -> Result<(), String> {
         Ok(())
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        Err(format!("notify-send 退出码 {:?}：{stderr}", output.status.code()))
+        Err(format!(
+            "notify-send 退出码 {:?}：{stderr}",
+            output.status.code()
+        ))
     }
 }
 

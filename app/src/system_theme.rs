@@ -30,7 +30,10 @@ fn detect_dark_linux() -> bool {
         return theme.to_ascii_lowercase().contains("dark");
     }
     // GNOME / 支持 color-scheme 的桌面。
-    if let Some(value) = run("gsettings", &["get", "org.gnome.desktop.interface", "color-scheme"]) {
+    if let Some(value) = run(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "color-scheme"],
+    ) {
         if value.contains("prefer-dark") {
             return true;
         }
@@ -39,7 +42,10 @@ fn detect_dark_linux() -> bool {
         }
     }
     // 回退到主题名里带 dark 的判断（Cinnamon / XFCE 常见）。
-    if let Some(value) = run("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]) {
+    if let Some(value) = run(
+        "gsettings",
+        &["get", "org.gnome.desktop.interface", "gtk-theme"],
+    ) {
         let lower = value.to_ascii_lowercase();
         if lower.contains("dark") {
             return true;

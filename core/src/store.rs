@@ -28,7 +28,10 @@ impl Store {
             let _ = fs::create_dir_all(parent);
         }
         match load_file(&path) {
-            Load::Ready { reminders, repaired } => {
+            Load::Ready {
+                reminders,
+                repaired,
+            } => {
                 let store = Self {
                     path,
                     reminders,
@@ -64,7 +67,11 @@ impl Store {
 
     pub fn upsert(&mut self, reminder: Reminder) -> Result<(), String> {
         self.ensure_writable()?;
-        if let Some(index) = self.reminders.iter().position(|item| item.id == reminder.id) {
+        if let Some(index) = self
+            .reminders
+            .iter()
+            .position(|item| item.id == reminder.id)
+        {
             self.reminders[index] = reminder;
         } else {
             self.reminders.push(reminder);
@@ -125,8 +132,7 @@ impl Store {
         now_ms: i64,
     ) -> Result<(usize, usize), String> {
         self.ensure_writable()?;
-        let existing: HashSet<String> =
-            self.reminders.iter().map(|item| item.id.clone()).collect();
+        let existing: HashSet<String> = self.reminders.iter().map(|item| item.id.clone()).collect();
         let mut added = 0usize;
         let mut skipped = 0usize;
         for mut item in incoming {
@@ -184,7 +190,8 @@ impl Store {
         let horizon = now_ms - i64::from(keep_days) * 86_400_000;
         let before = self.reminders.len();
         self.reminders.retain(|item| {
-            item.deleted_at_ms.is_none_or(|deleted_at| deleted_at > horizon)
+            item.deleted_at_ms
+                .is_none_or(|deleted_at| deleted_at > horizon)
         });
         let purged = before - self.reminders.len();
         if purged > 0 {
@@ -195,7 +202,10 @@ impl Store {
 
     /// 正常列表里的条数（不含回收站），新建上限按这个算。
     pub fn active_count(&self) -> usize {
-        self.reminders.iter().filter(|item| item.deleted_at_ms.is_none()).count()
+        self.reminders
+            .iter()
+            .filter(|item| item.deleted_at_ms.is_none())
+            .count()
     }
 
     /// 回收站里的条数。
@@ -247,7 +257,10 @@ impl Store {
         self.ensure_writable()?;
         let data = read_data(backup)?;
         if data.version == 0 || data.version > VERSION {
-            return Err(format!("这份备份的版本是 {}，当前程序无法读取", data.version));
+            return Err(format!(
+                "这份备份的版本是 {}，当前程序无法读取",
+                data.version
+            ));
         }
         self.backup()?;
         self.reminders = data.reminders;
@@ -284,7 +297,10 @@ fn encode(reminders: &[Reminder]) -> Result<Vec<u8>, String> {
 }
 
 enum Load {
-    Ready { reminders: Vec<Reminder>, repaired: bool },
+    Ready {
+        reminders: Vec<Reminder>,
+        repaired: bool,
+    },
     Blocked(String),
 }
 
@@ -328,7 +344,8 @@ fn accept(path: &Path, data: FileData, repaired: bool) -> Load {
 }
 
 fn read_data(path: &Path) -> Result<FileData, String> {
-    let mut file = File::open(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
+    let mut file =
+        File::open(path).map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
     let mut text = String::new();
     file.read_to_string(&mut text)
         .map_err(|error| format!("无法读取 {}：{error}", path.display()))?;
@@ -450,7 +467,12 @@ fn directories_fallback() -> Option<PathBuf> {
             return Some(PathBuf::from(xdg).join("reminder-desktop"));
         }
         let home = std::env::var_os("HOME")?;
-        Some(PathBuf::from(home).join(".local").join("share").join("reminder-desktop"))
+        Some(
+            PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("reminder-desktop"),
+        )
     }
 }
 
@@ -463,7 +485,10 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_path(name: &str) -> PathBuf {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let dir = std::env::temp_dir().join(format!("reminder-desktop-{name}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir.join("reminders.json")
@@ -526,7 +551,10 @@ mod tests {
         fs::write(&path, text).unwrap();
         let mut store = Store::open(path.clone());
         assert_eq!(store.reminders.len(), 2, "旧数据要能原样读进来");
-        assert!(store.reminders[0].deleted_at_ms.is_none(), "老数据没有删除标记");
+        assert!(
+            store.reminders[0].deleted_at_ms.is_none(),
+            "老数据没有删除标记"
+        );
         assert!(store.reminders[1].is_deleted());
         assert_eq!(store.active_count(), 1);
 
@@ -576,7 +604,10 @@ mod tests {
             "从备份恢复出来时要能被调用方发现"
         );
         assert!(read_data(&path).is_ok(), "损坏的主文件应从备份恢复");
-        assert!(!Store::open(path.clone()).repaired_from_backup(), "文件正常时不算修复");
+        assert!(
+            !Store::open(path.clone()).repaired_from_backup(),
+            "文件正常时不算修复"
+        );
 
         fs::write(&path, b"not-json").unwrap();
         fs::write(backup_path(&path), b"also-not").unwrap();
@@ -668,8 +699,6 @@ mod tests {
         assert!(read_data(&backups[0]).unwrap().reminders.is_empty());
     }
 
-    /// 回收站闭环：软删 → 恢复（Cron 不补报）→ 彻底删除 → 过期清理 → 清空。
-    #[test]
     /// 合并导入：新 id 进来，已有 id 原样保留，回收站里的不带。
     #[test]
     fn merge_import_adds_new_and_skips_known_or_deleted() {
@@ -721,6 +750,8 @@ mod tests {
         assert!(reloaded.acknowledge("not-there", at).is_ok());
     }
 
+    /// 回收站闭环：软删 → 恢复（Cron 不补报）→ 彻底删除 → 过期清理 → 清空。
+    #[test]
     fn trash_roundtrip_restore_purge_and_expiry() {
         let path = temp_path("trash");
         let mut store = Store::open(path.clone());
@@ -754,7 +785,11 @@ mod tests {
 
         // 恢复 Cron：删除标记清掉，last_occurrence_ms 重置为 now，周期从现在起算。
         store.restore_deleted(&cron_id, now + 60_000).unwrap();
-        let restored = store.reminders.iter().find(|item| item.id == cron_id).unwrap();
+        let restored = store
+            .reminders
+            .iter()
+            .find(|item| item.id == cron_id)
+            .unwrap();
         assert!(restored.deleted_at_ms.is_none());
         assert_eq!(restored.last_occurrence_ms, Some(now + 60_000));
         assert_eq!(restored.snooze_until_ms, None);

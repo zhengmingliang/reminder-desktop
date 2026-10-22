@@ -17,7 +17,9 @@ use zbus::blocking::Connection;
 static CONNECTION: OnceLock<Option<Connection>> = OnceLock::new();
 
 fn connection() -> Option<&'static Connection> {
-    CONNECTION.get_or_init(|| Connection::session().ok()).as_ref()
+    CONNECTION
+        .get_or_init(|| Connection::session().ok())
+        .as_ref()
 }
 
 /// 本进程有没有一个活着的 StatusNotifierItem。

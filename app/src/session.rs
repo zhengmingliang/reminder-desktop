@@ -47,7 +47,9 @@ impl SessionKind {
 /// 环境变量为空等同于没设置：`DISPLAY=` 这种空值在登录脚本里并不少见。
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
 fn env_set(name: &str) -> bool {
-    std::env::var_os(name).map(|value| !value.is_empty()).unwrap_or(false)
+    std::env::var_os(name)
+        .map(|value| !value.is_empty())
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "windows")]

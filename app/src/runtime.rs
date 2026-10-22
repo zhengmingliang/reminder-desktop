@@ -48,7 +48,10 @@ impl Player {
             .spawn(move || audio_loop(rx, ready_tx, log))
             .ok();
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Self { tx: Some(tx), init_error: None },
+            Ok(Ok(())) => Self {
+                tx: Some(tx),
+                init_error: None,
+            },
             Ok(Err(error)) => Self {
                 tx: None,
                 init_error: Some(error),
@@ -67,7 +70,8 @@ impl Player {
         let Some(tx) = &self.tx else {
             return Err("音频播放未就绪".into());
         };
-        tx.try_send(bytes).map_err(|_| "铃声正在排队，请稍后再试".to_string())
+        tx.try_send(bytes)
+            .map_err(|_| "铃声正在排队，请稍后再试".to_string())
     }
 
     pub fn play_reminder(&self, enabled: bool, path: &str) -> Result<(), String> {
@@ -79,11 +83,7 @@ impl Player {
     }
 }
 
-fn audio_loop(
-    rx: Receiver<Vec<u8>>,
-    ready: SyncSender<Result<(), String>>,
-    log: Arc<Logger>,
-) {
+fn audio_loop(rx: Receiver<Vec<u8>>, ready: SyncSender<Result<(), String>>, log: Arc<Logger>) {
     let stream = match OutputStream::try_default() {
         Ok(stream) => {
             let _ = ready.send(Ok(()));
@@ -130,18 +130,16 @@ pub fn spawn_scheduler(
 ) {
     let _ = thread::Builder::new()
         .name("reminder-scheduler".into())
-        .spawn(move || {
-            loop {
-                let tick_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    dispatch_due(&store, &tx, &log);
-                }));
-                if tick_result.is_err() {
-                    log.log("ERROR", "调度线程发生异常，已恢复并继续");
-                }
-                let wait = wait_for(&store);
-                let guard = wake.0.lock().unwrap_or_else(|error| error.into_inner());
-                let _ = wake.1.wait_timeout(guard, wait);
+        .spawn(move || loop {
+            let tick_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                dispatch_due(&store, &tx, &log);
+            }));
+            if tick_result.is_err() {
+                log.log("ERROR", "调度线程发生异常，已恢复并继续");
             }
+            let wait = wait_for(&store);
+            let guard = wake.0.lock().unwrap_or_else(|error| error.into_inner());
+            let _ = wake.1.wait_timeout(guard, wait);
         });
 }
 
@@ -157,10 +155,7 @@ fn dispatch_due(store: &Mutex<Store>, tx: &mpsc::Sender<Vec<Notice>>, log: &Logg
         };
         log.log(
             "INFO",
-            &format!(
-                "跳过触发 id={} occurrence={}",
-                hit.id, hit.occurrence_ms
-            ),
+            &format!("跳过触发 id={} occurrence={}", hit.id, hit.occurrence_ms),
         );
         apply_skip(&mut guard.reminders[index], hit.occurrence_ms, now);
         skipped_any = true;
@@ -261,7 +256,10 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         title: reminder.title.clone(),
         body: reminder.body.clone(),
         when_text: format!("计划时间 {when}"),
-        note: format!("这是提前提醒，到点（约 {} 分钟后）还会再响一次。", hit.early_minutes),
+        note: format!(
+            "这是提前提醒，到点（约 {} 分钟后）还会再响一次。",
+            hit.early_minutes
+        ),
         sound_enabled: reminder.sound_enabled,
         sound_path: reminder.sound_path.clone().unwrap_or_default(),
         snooze: false,

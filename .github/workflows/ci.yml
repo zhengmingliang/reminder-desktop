@@ -1,0 +1,57 @@
+name: CI
+
+# 分支开发期间的门禁。发版打包仍走 package.yml（只在推 tag 时跑）。
+on:
+  push:
+    branches:
+      - "**"
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libfontconfig1-dev libasound2-dev libxkbcommon-dev libwayland-dev
+
+      # 版本号只改一边是发版时最容易漏的事，core 的单元测试会拦住。
+      - name: Test core
+        run: cargo test -p reminder-core
+
+      # 整个工作区都要能编过：app 的界面代码不跑单测，但编译错误必须在这一步暴露。
+      - name: Check workspace
+        run: cargo check --workspace --all-targets
+
+      - name: Format
+        run: cargo fmt --check
+
+      # 先不挂 -D warnings：Windows / macOS 上的平台专属分支会带来与 Linux 不同的
+      # dead_code 等提示，挂死会挡住正常的 PR。这里只要求 clippy 本身跑通并给出建议。
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets

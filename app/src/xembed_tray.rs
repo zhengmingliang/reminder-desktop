@@ -10,16 +10,16 @@
 
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::OnceLock;
-use std::time::Duration;
 use std::thread;
+use std::time::Duration;
 
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as XrandrConnectionExt;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConnectionExt, CreateGCAux,
     CreateWindowAux, EventMask, ImageFormat, PropMode, WindowClass, CLIENT_MESSAGE_EVENT,
 };
 use x11rb::protocol::Event;
-use x11rb::protocol::randr::ConnectionExt as XrandrConnectionExt;
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
@@ -197,7 +197,16 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
     let bg = panel_color(conn, screen_num);
     let screen = &conn.setup().roots[screen_num];
     let visual = screen_visual(screen);
-    let background = pack(bg.0, bg.1, bg.2, 255, visual.red, visual.green, visual.blue, 0);
+    let background = pack(
+        bg.0,
+        bg.1,
+        bg.2,
+        255,
+        visual.red,
+        visual.green,
+        visual.blue,
+        0,
+    );
     let window = conn.generate_id().map_err(|error| error.to_string())?;
     checked(
         conn.create_window(
@@ -305,7 +314,8 @@ fn panel_color(conn: &RustConnection, screen_num: usize) -> (u8, u8, u8) {
         (screen.root, screen.width_in_pixels, screen.height_in_pixels)
     };
     let y = i16::try_from(height.saturating_sub(1)).unwrap_or(0);
-    let Ok(cookie) = conn.get_image(ImageFormat::Z_PIXMAP, root, 0, y, width.max(1), 1, u32::MAX) else {
+    let Ok(cookie) = conn.get_image(ImageFormat::Z_PIXMAP, root, 0, y, width.max(1), 1, u32::MAX)
+    else {
         return (28, 28, 32);
     };
     let Ok(image) = cookie.reply() else {
@@ -314,7 +324,11 @@ fn panel_color(conn: &RustConnection, screen_num: usize) -> (u8, u8, u8) {
     let mut counts = std::collections::HashMap::<(u8, u8, u8), u32>::new();
     let mut index = 0;
     while index + 2 < image.data.len() {
-        let color = (image.data[index + 2], image.data[index + 1], image.data[index]);
+        let color = (
+            image.data[index + 2],
+            image.data[index + 1],
+            image.data[index],
+        );
         *counts.entry(color).or_insert(0) += 1;
         index += 4;
     }
@@ -403,7 +417,12 @@ fn menu_anchor(
 ) -> TrayMenuAnchor {
     let screen = &conn.setup().roots[screen_num];
     let (icon_x, icon_y, icon_w, icon_h) = icon_rect(conn, screen.root, window);
-    let monitors = randr_monitors(conn, screen.root, screen.width_in_pixels, screen.height_in_pixels);
+    let monitors = randr_monitors(
+        conn,
+        screen.root,
+        screen.width_in_pixels,
+        screen.height_in_pixels,
+    );
     let mut anchor = TrayMenuAnchor {
         pointer_x: event_x,
         pointer_y: event_y,
@@ -500,7 +519,7 @@ fn monitor_scale_milli(width: u16, height: u16, width_mm: u32, height_mm: u32) -
     }
     let pixels_per_mm = (f64::from(width) * f64::from(height)
         / (f64::from(width_mm) * f64::from(height_mm)))
-        .sqrt();
+    .sqrt();
     let scale = ((pixels_per_mm * (12.0 * 25.4 / 96.0)).round() / 12.0).max(1.0);
     if scale.is_finite() && scale <= 20.0 {
         (scale * 1000.0).round() as u32
@@ -548,8 +567,12 @@ pub fn anchor_on_monitor(
         (anchor.pointer_x, anchor.pointer_y)
     };
     if let Some(&(x, y, w, h, scale_milli)) = monitors.iter().find(|&&(x, y, w, h, _)| {
-        w > 0 && h > 0 && point_x >= x && point_x < x.saturating_add(w)
-            && point_y >= y && point_y < y.saturating_add(h)
+        w > 0
+            && h > 0
+            && point_x >= x
+            && point_x < x.saturating_add(w)
+            && point_y >= y
+            && point_y < y.saturating_add(h)
     }) {
         anchor.monitor_x = x;
         anchor.monitor_y = y;
@@ -564,14 +587,22 @@ pub fn anchor_on_monitor(
 pub fn tray_menu_origin(anchor: &TrayMenuAnchor, menu_w: i32, menu_h: i32) -> (i32, i32) {
     let gap = 6;
     let (bounds_x, bounds_y, bounds_w, bounds_h) = if anchor.monitor_w > 0 && anchor.monitor_h > 0 {
-        (anchor.monitor_x, anchor.monitor_y, anchor.monitor_w, anchor.monitor_h)
+        (
+            anchor.monitor_x,
+            anchor.monitor_y,
+            anchor.monitor_w,
+            anchor.monitor_h,
+        )
     } else {
         (0, 0, anchor.screen_w, anchor.screen_h)
     };
     let (mut x, mut y) = if anchor.icon_w > 0 && anchor.icon_h > 0 {
         let right = anchor.icon_x.saturating_add(anchor.icon_w);
         let above = anchor.icon_y.saturating_sub(menu_h).saturating_sub(gap);
-        let below = anchor.icon_y.saturating_add(anchor.icon_h).saturating_add(gap);
+        let below = anchor
+            .icon_y
+            .saturating_add(anchor.icon_h)
+            .saturating_add(gap);
         let bottom = bounds_y.saturating_add(bounds_h);
         let y = if above >= bounds_y {
             above
@@ -587,17 +618,29 @@ pub fn tray_menu_origin(anchor: &TrayMenuAnchor, menu_w: i32, menu_h: i32) -> (i
         let above = anchor.pointer_y.saturating_sub(menu_h).saturating_sub(gap);
         let below = anchor.pointer_y.saturating_add(gap);
         let bottom = bounds_y.saturating_add(bounds_h);
-        let y = if above >= bounds_y { above } else if below.saturating_add(menu_h) <= bottom { below } else { above };
+        let y = if above >= bounds_y {
+            above
+        } else if below.saturating_add(menu_h) <= bottom {
+            below
+        } else {
+            above
+        };
         (anchor.pointer_x, y)
     };
     if bounds_w > 0 {
-        let max_x = bounds_x.saturating_add(bounds_w).saturating_sub(menu_w).max(bounds_x);
+        let max_x = bounds_x
+            .saturating_add(bounds_w)
+            .saturating_sub(menu_w)
+            .max(bounds_x);
         x = x.clamp(bounds_x, max_x);
     } else {
         x = x.max(bounds_x);
     }
     if bounds_h > 0 {
-        let max_y = bounds_y.saturating_add(bounds_h).saturating_sub(menu_h).max(bounds_y);
+        let max_y = bounds_y
+            .saturating_add(bounds_h)
+            .saturating_sub(menu_h)
+            .max(bounds_y);
         y = y.clamp(bounds_y, max_y);
     } else {
         y = y.max(bounds_y);
@@ -607,23 +650,12 @@ pub fn tray_menu_origin(anchor: &TrayMenuAnchor, menu_w: i32, menu_h: i32) -> (i
 
 /// 设计稿里的托盘图标底色：深青色 #0B6B63。
 const TILE_TEAL: (u8, u8, u8) = (0x0B, 0x6B, 0x63);
-/// 铃铛占圆角方块的比例，四周留出呼吸空间。
-const BELL_SCALE: f32 = 0.72;
-
 /// 圆角方块：角落之外露出面板底色，其余区域都是青色底。
 fn tile_shape(nx: f32, ny: f32) -> bool {
     const R: f32 = 0.24;
     let dx = nx - nx.clamp(R, 1.0 - R);
     let dy = ny - ny.clamp(R, 1.0 - R);
     dx * dx + dy * dy <= R * R
-}
-
-/// 把方块坐标映射到铃铛坐标后判断是否落在白色铃铛上。
-fn bell_glyph(nx: f32, ny: f32) -> bool {
-    bell_shape(
-        (nx - 0.5) / BELL_SCALE + 0.5,
-        (ny - 0.5) / BELL_SCALE + 0.5,
-    )
 }
 
 /// 托盘图标原图：设计稿第 10 页的规格，128×128 的深青圆角方块 + 白色铃铛。
@@ -678,13 +710,22 @@ fn tray_image(icon: &IconWindow) -> Vec<u8> {
                     (r, g, b) = icon.bg;
                 }
             }
-            data.extend_from_slice(&pack(r, g, b, 255, icon.red, icon.green, icon.blue, 0).to_ne_bytes());
+            data.extend_from_slice(
+                &pack(r, g, b, 255, icon.red, icon.green, icon.blue, 0).to_ne_bytes(),
+            );
         }
     }
     data
 }
 
-fn bell_image(width: u16, height: u16, red: u32, green: u32, blue: u32, bg: (u8, u8, u8)) -> Vec<u8> {
+fn bell_image(
+    width: u16,
+    height: u16,
+    red: u32,
+    green: u32,
+    blue: u32,
+    bg: (u8, u8, u8),
+) -> Vec<u8> {
     let mut data = Vec::with_capacity(width as usize * height as usize * 4);
     for y in 0..height {
         for x in 0..width {
@@ -717,6 +758,7 @@ fn bell_shape(nx: f32, ny: f32) -> bool {
     knob || body || lip || clapper
 }
 
+#[allow(clippy::too_many_arguments)]
 fn pack(r: u8, g: u8, b: u8, a: u8, red: u32, green: u32, blue: u32, alpha: u32) -> u32 {
     channel(r, red) | channel(g, green) | channel(b, blue) | channel(a, alpha)
 }
@@ -732,13 +774,7 @@ fn channel(value: u8, mask: u32) -> u32 {
 fn set_net_wm_name(conn: &RustConnection, window: u32, text: &str) -> Result<(), String> {
     let name = intern(conn, "_NET_WM_NAME")?;
     let utf8 = intern(conn, "UTF8_STRING")?;
-    checked(conn.change_property8(
-        PropMode::REPLACE,
-        window,
-        name,
-        utf8,
-        text.as_bytes(),
-    ))?;
+    checked(conn.change_property8(PropMode::REPLACE, window, name, utf8, text.as_bytes()))?;
     conn.flush().map_err(|error| error.to_string())
 }
 
@@ -763,8 +799,7 @@ fn intern(conn: &RustConnection, name: &str) -> Result<u32, String> {
 mod tests {
     use super::{
         anchor_on_monitor, bell_image, bell_shape, dock, free_pixmap, monitor_scale_milli, paint,
-        tray_menu_origin, tile_shape,
-        TrayMenuAnchor, MENU_H, MENU_W,
+        tile_shape, tray_menu_origin, TrayMenuAnchor, MENU_H, MENU_W,
     };
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
@@ -962,10 +997,7 @@ mod tests {
             monitor_h: 0,
             monitor_scale_milli: 1000,
         };
-        let monitors = [
-            (0, 0, 1920, 1080, 1000),
-            (1920, 0, 2560, 1600, 2000),
-        ];
+        let monitors = [(0, 0, 1920, 1080, 1000), (1920, 0, 2560, 1600, 2000)];
         let anchor = anchor_on_monitor(anchor, &monitors);
         assert_eq!((anchor.monitor_x, anchor.monitor_y), (0, 0));
         assert_eq!(anchor.monitor_scale_milli, 1000);

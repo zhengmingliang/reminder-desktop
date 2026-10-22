@@ -13,8 +13,13 @@ pub const REMINDER_CAP: usize = 5_000;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Schedule {
-    Delay { minutes: u32, fire_at_ms: i64 },
-    At { fire_at_ms: i64 },
+    Delay {
+        minutes: u32,
+        fire_at_ms: i64,
+    },
+    At {
+        fire_at_ms: i64,
+    },
     Cron {
         expression: String,
         /// 结束日期（毫秒）。到这个日期之后不再触发；None 表示一直循环。
@@ -164,9 +169,13 @@ impl Reminder {
 
     pub fn to_draft(&self) -> Draft {
         let (kind, minutes, date, time, cron) = match &self.schedule {
-            Schedule::Delay { minutes, .. } => {
-                (Kind::Delay, minutes.to_string(), String::new(), String::new(), String::new())
-            }
+            Schedule::Delay { minutes, .. } => (
+                Kind::Delay,
+                minutes.to_string(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
             Schedule::At { fire_at_ms } => {
                 let dt = millis_to_local(*fire_at_ms);
                 (
@@ -225,15 +234,19 @@ impl Reminder {
 }
 
 /// 标签配色：颜色跟着标签文本走，同样的文本永远得到同一个颜色，不用单独挑色。
-pub const TAG_COLORS: [&str; 6] =
-    ["#2E7D74", "#B4701F", "#6B4FA0", "#B42318", "#067647", "#175CD3"];
+pub const TAG_COLORS: [&str; 6] = [
+    "#2E7D74", "#B4701F", "#6B4FA0", "#B42318", "#067647", "#175CD3",
+];
 
 /// 取标签颜色；没有标签（空文本）返回空串，界面据此决定要不要画色条。
 pub fn tag_color(tag: &str) -> &'static str {
     if tag.trim().is_empty() {
         return "";
     }
-    let sum: usize = tag.chars().map(|character| u32::from(character) as usize).sum();
+    let sum: usize = tag
+        .chars()
+        .map(|character| u32::from(character) as usize)
+        .sum();
     TAG_COLORS[sum % TAG_COLORS.len()]
 }
 
@@ -270,7 +283,10 @@ mod tests {
         assert!(tag_rgb("").is_none());
         let rgb = tag_rgb("工作").expect("有标签就该有颜色");
         assert_eq!(tag_rgb("工作"), Some(rgb), "同一个标签颜色必须稳定");
-        assert!(TAG_COLORS.contains(&tag_color("工作")), "颜色要取自预设配色");
+        assert!(
+            TAG_COLORS.contains(&tag_color("工作")),
+            "颜色要取自预设配色"
+        );
     }
 
     /// 老版本 reminders.json 没有 tag 字段，读进来应是不分类。

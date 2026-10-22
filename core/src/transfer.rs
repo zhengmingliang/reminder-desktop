@@ -20,7 +20,11 @@ pub fn to_json(reminders: &[Reminder], now: DateTime<Local>) -> Result<String, S
     let file = ExportFile {
         version: VERSION,
         exported_at: now.to_rfc3339(),
-        reminders: reminders.iter().filter(|item| !item.is_deleted()).cloned().collect(),
+        reminders: reminders
+            .iter()
+            .filter(|item| !item.is_deleted())
+            .cloned()
+            .collect(),
     };
     serde_json::to_string_pretty(&file).map_err(|error| format!("生成导出文件失败：{error}"))
 }
@@ -44,7 +48,10 @@ pub fn to_ics(reminders: &[Reminder], now: DateTime<Local>) -> String {
     let mut out = String::from(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//reminder-desktop//ZH\r\nCALSCALE:GREGORIAN\r\n",
     );
-    for item in reminders.iter().filter(|item| !item.is_deleted() && item.enabled) {
+    for item in reminders
+        .iter()
+        .filter(|item| !item.is_deleted() && item.enabled)
+    {
         let Some(start) = crate::schedule::next_wake(std::slice::from_ref(item), now) else {
             continue;
         };
@@ -52,7 +59,10 @@ pub fn to_ics(reminders: &[Reminder], now: DateTime<Local>) -> String {
         out.push_str(&format!("UID:{}@reminder-desktop\r\n", item.id));
         out.push_str(&format!("DTSTAMP:{}\r\n", utc_stamp(now)));
         out.push_str(&format!("DTSTART:{}\r\n", local_stamp(start)));
-        out.push_str(&format!("DTEND:{}\r\n", local_stamp(start + Duration::minutes(15))));
+        out.push_str(&format!(
+            "DTEND:{}\r\n",
+            local_stamp(start + Duration::minutes(15))
+        ));
         out.push_str(&format!("SUMMARY:{}\r\n", escape(&item.title)));
         let mut description = item.body.trim().to_string();
         if let Schedule::Cron { expression, .. } = &item.schedule {

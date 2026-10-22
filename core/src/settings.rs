@@ -121,17 +121,13 @@ impl DndMode {
 }
 
 /// 列表排列方式：按状态分组（默认），或按下次触发时间分档（今天 / 明天 / 本周 / 更远）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SortMode {
+    /// 默认按状态分组。
+    #[default]
     Status,
     Time,
-}
-
-impl Default for SortMode {
-    fn default() -> Self {
-        SortMode::Status
-    }
 }
 
 impl SortMode {
@@ -305,16 +301,29 @@ mod tests {
         let loaded = load_settings(&path);
         assert_eq!(loaded.theme, ThemeMode::Dark);
         assert_eq!(loaded.repeat_minutes, DEFAULT_REPEAT_MINUTES);
-        assert_eq!(loaded.sort_mode, SortMode::Status, "老设置里没有排列方式，应按状态分组");
+        assert_eq!(
+            loaded.sort_mode,
+            SortMode::Status,
+            "老设置里没有排列方式，应按状态分组"
+        );
         assert!(loaded.hotkey_enabled, "老设置里没有快捷键开关，应默认开启");
-        assert_eq!(loaded.hotkey_main, "Ctrl+Alt+R", "老设置里没有组合键，应回到默认");
+        assert_eq!(
+            loaded.hotkey_main, "Ctrl+Alt+R",
+            "老设置里没有组合键，应回到默认"
+        );
         assert_eq!(loaded.hotkey_new, "Ctrl+Alt+N");
         assert!(!loaded.dnd_enabled, "老设置里没有勿扰配置，应默认关闭");
         assert_eq!(loaded.dnd_start, "22:00");
         assert_eq!(loaded.dnd_end, "07:00");
         assert_eq!(loaded.dnd_mode, DndMode::Record);
-        assert!(loaded.close_to_tray, "老设置里没有关闭行为开关，应默认隐藏到托盘");
-        assert_eq!(loaded.trash_keep_days, DEFAULT_TRASH_KEEP_DAYS, "老设置里没有回收站保留期，应默认 30 天");
+        assert!(
+            loaded.close_to_tray,
+            "老设置里没有关闭行为开关，应默认隐藏到托盘"
+        );
+        assert_eq!(
+            loaded.trash_keep_days, DEFAULT_TRASH_KEEP_DAYS,
+            "老设置里没有回收站保留期，应默认 30 天"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -359,7 +368,11 @@ mod tests {
         assert_eq!(loaded.trash_keep_days, 7);
         assert_eq!(loaded.sort_mode, SortMode::Time);
         assert_eq!(clamp_trash_keep_days(0), 1, "低于下限要夹回 1");
-        assert_eq!(clamp_trash_keep_days(999), TRASH_KEEP_DAYS_MAX, "高于上限要夹回 365");
+        assert_eq!(
+            clamp_trash_keep_days(999),
+            TRASH_KEEP_DAYS_MAX,
+            "高于上限要夹回 365"
+        );
         assert_eq!(clamp_trash_keep_days(30), 30);
         // 临时文件不应残留。
         assert!(!path.with_extension("json.tmp").exists());

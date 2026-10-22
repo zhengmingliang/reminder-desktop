@@ -82,7 +82,10 @@ fn run(
     use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask};
     use x11rb::protocol::Event;
 
-    let bindings = [(main, HotkeyCommand::ToggleMain), (quick_new, HotkeyCommand::QuickNew)];
+    let bindings = [
+        (main, HotkeyCommand::ToggleMain),
+        (quick_new, HotkeyCommand::QuickNew),
+    ];
 
     let (conn, screen_num) = match x11rb::connect(None) {
         Ok(pair) => pair,
@@ -128,10 +131,7 @@ fn run(
             mods |= ModMask::M4;
         }
         let Some(keycode) = keycode_of(hotkey.key.keysym()) else {
-            let _ = ready.send(Err(format!(
-                "键盘布局里找不到 {} 这个键",
-                hotkey.text()
-            )));
+            let _ = ready.send(Err(format!("键盘布局里找不到 {} 这个键", hotkey.text())));
             return;
         };
         // CapsLock / NumLock 按下时修饰状态位不同，四种组合都抓，否则锁定时快捷键会失灵。
@@ -151,10 +151,7 @@ fn run(
             ) {
                 Ok(cookie) => {
                     if cookie.check().is_err() {
-                        let _ = ready.send(Err(format!(
-                            "快捷键 {} 被其他程序占用",
-                            hotkey.text()
-                        )));
+                        let _ = ready.send(Err(format!("快捷键 {} 被其他程序占用", hotkey.text())));
                         return;
                     }
                 }

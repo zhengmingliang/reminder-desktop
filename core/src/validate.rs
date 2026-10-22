@@ -35,7 +35,10 @@ pub fn inspect(draft: &Draft, now: DateTime<Local>) -> Report {
     } else if title.chars().count() > TITLE_MAX {
         errors.push(err(
             "title",
-            format!("标题最多 {TITLE_MAX} 个字，当前 {} 个", title.chars().count()),
+            format!(
+                "标题最多 {TITLE_MAX} 个字，当前 {} 个",
+                title.chars().count()
+            ),
         ));
     }
     let body_len = draft.body.chars().count();
@@ -61,10 +64,7 @@ pub fn inspect(draft: &Draft, now: DateTime<Local>) -> Report {
         Kind::Delay => match parse_minutes(&draft.minutes) {
             Ok(minutes) => {
                 let fire = now + Duration::minutes(i64::from(minutes));
-                delay_hint = format!(
-                    "保存后将在 {} 触发",
-                    fire.format("%Y-%m-%d %H:%M:%S")
-                );
+                delay_hint = format!("保存后将在 {} 触发", fire.format("%Y-%m-%d %H:%M:%S"));
             }
             Err(message) => errors.push(err("delay", message)),
         },
@@ -142,11 +142,16 @@ pub fn build_reminder(
         Kind::Delay => {
             let minutes = parse_minutes(&draft.minutes).expect("inspect 已通过");
             let fire_at_ms = (now + Duration::minutes(i64::from(minutes))).timestamp_millis();
-            Schedule::Delay { minutes, fire_at_ms }
+            Schedule::Delay {
+                minutes,
+                fire_at_ms,
+            }
         }
         Kind::At => {
             let fire = parse_at(&draft.date, &draft.time, now).expect("inspect 已通过");
-            Schedule::At { fire_at_ms: fire.timestamp_millis() }
+            Schedule::At {
+                fire_at_ms: fire.timestamp_millis(),
+            }
         }
         Kind::Cron => {
             let end_date_ms = parse_cron_end(&draft.cron_end, now).expect("inspect 已通过");
@@ -163,7 +168,9 @@ pub fn build_reminder(
         (Schedule::Cron { .. }, _) => Status::Recurring,
         (_, _) => Status::Pending,
     };
-    let created_at_ms = previous.map(|item| item.created_at_ms).unwrap_or_else(|| now_ms(now));
+    let created_at_ms = previous
+        .map(|item| item.created_at_ms)
+        .unwrap_or_else(|| now_ms(now));
     let last_occurrence_ms = match &schedule {
         Schedule::Cron { .. } => Some(now_ms(now)),
         _ => None,
@@ -188,7 +195,11 @@ pub fn build_reminder(
         sound_enabled: draft.sound_enabled,
         sound_path: {
             let path = draft.sound_path.trim();
-            if path.is_empty() { None } else { Some(path.to_string()) }
+            if path.is_empty() {
+                None
+            } else {
+                Some(path.to_string())
+            }
         },
         enabled,
         status,
@@ -207,7 +218,11 @@ pub fn build_reminder(
         acknowledged_at_ms: None,
         tag: {
             let tag = draft.tag.trim();
-            if tag.is_empty() { None } else { Some(tag.to_string()) }
+            if tag.is_empty() {
+                None
+            } else {
+                Some(tag.to_string())
+            }
         },
         // 新建/编辑总是回到正常列表；恢复走 store 的 restore_deleted。
         deleted_at_ms: None,
@@ -240,7 +255,11 @@ pub fn clear_skip(reminder: &mut Reminder, now: DateTime<Local>) {
 }
 
 /// 列表上直接启用或暂停。指定时间若已过期，必须先改时间。
-pub fn set_enabled(reminder: &mut Reminder, enabled: bool, now: DateTime<Local>) -> Result<(), String> {
+pub fn set_enabled(
+    reminder: &mut Reminder,
+    enabled: bool,
+    now: DateTime<Local>,
+) -> Result<(), String> {
     if !enabled {
         reminder.enabled = false;
         reminder.snooze_until_ms = None;
@@ -249,7 +268,10 @@ pub fn set_enabled(reminder: &mut Reminder, enabled: bool, now: DateTime<Local>)
     }
     reminder.snooze_until_ms = None;
     match &mut reminder.schedule {
-        Schedule::Delay { minutes, fire_at_ms } => {
+        Schedule::Delay {
+            minutes,
+            fire_at_ms,
+        } => {
             *fire_at_ms = (now + Duration::minutes(i64::from(*minutes))).timestamp_millis();
             reminder.status = Status::Pending;
         }
@@ -270,11 +292,16 @@ pub fn set_enabled(reminder: &mut Reminder, enabled: bool, now: DateTime<Local>)
     Ok(())
 }
 
-pub fn arm_snooze(reminder: &mut Reminder, minutes: u32, now: DateTime<Local>) -> Result<(), String> {
+pub fn arm_snooze(
+    reminder: &mut Reminder,
+    minutes: u32,
+    now: DateTime<Local>,
+) -> Result<(), String> {
     if !matches!(minutes, 5 | 15 | 30 | 60) {
         return Err("稍后提醒只支持 5 分钟、15 分钟、30 分钟或 1 小时".into());
     }
-    reminder.snooze_until_ms = Some((now + Duration::minutes(i64::from(minutes))).timestamp_millis());
+    reminder.snooze_until_ms =
+        Some((now + Duration::minutes(i64::from(minutes))).timestamp_millis());
     reminder.snooze_count = reminder.snooze_count.saturating_add(1);
     reminder.enabled = true;
     reminder.status = match reminder.schedule {
@@ -309,7 +336,10 @@ pub fn apply_fire(reminder: &mut Reminder, occurrence_ms: i64, now: DateTime<Loc
     reminder.last_occurrence_ms = Some(occurrence_ms);
     reminder.updated_at_ms = now_ms(now);
     // 已经触发过的点早于跳过点，说明跳过点已过时，清掉。
-    if reminder.skip_occurrence_ms.is_some_and(|ms| ms <= occurrence_ms) {
+    if reminder
+        .skip_occurrence_ms
+        .is_some_and(|ms| ms <= occurrence_ms)
+    {
         reminder.skip_occurrence_ms = None;
     }
     match reminder.schedule {
@@ -333,7 +363,10 @@ pub fn apply_skip(reminder: &mut Reminder, occurrence_ms: i64, now: DateTime<Loc
 }
 
 fn err(field: &'static str, message: impl Into<String>) -> FieldError {
-    FieldError { field, message: message.into() }
+    FieldError {
+        field,
+        message: message.into(),
+    }
 }
 
 fn normalize_title(title: &str) -> String {
@@ -372,14 +405,17 @@ pub fn parse_at(date: &str, time: &str, now: DateTime<Local>) -> Result<DateTime
     if date.trim().is_empty() {
         return Err("请填写日期，格式为 YYYY-MM-DD".into());
     }
-    let date = NaiveDate::parse_from_str(&date_text, "%Y-%m-%d")
-        .map_err(|_| format!("日期无效，请使用 YYYY-MM-DD，例如 {}", now.format("%Y-%m-%d")))?;
+    let date = NaiveDate::parse_from_str(&date_text, "%Y-%m-%d").map_err(|_| {
+        format!(
+            "日期无效，请使用 YYYY-MM-DD，例如 {}",
+            now.format("%Y-%m-%d")
+        )
+    })?;
     if time.trim().is_empty() {
         return Err("请填写时间，格式为 HH:MM".into());
     }
-    let time = NaiveTime::parse_from_str(&time_text, "%H:%M").map_err(|_| {
-        "时间无效，请使用 24 小时制 HH:MM，例如 09:30".to_string()
-    })?;
+    let time = NaiveTime::parse_from_str(&time_text, "%H:%M")
+        .map_err(|_| "时间无效，请使用 24 小时制 HH:MM，例如 09:30".to_string())?;
     if time.second() != 0 || time.nanosecond() != 0 {
         return Err("时间只精确到分钟".into());
     }
@@ -416,7 +452,8 @@ fn canonicalize_date(text: &str) -> String {
     if parts.next().is_some() || year.len() != 4 {
         return text;
     }
-    if !month.bytes().all(|byte| byte.is_ascii_digit()) || !day.bytes().all(|byte| byte.is_ascii_digit())
+    if !month.bytes().all(|byte| byte.is_ascii_digit())
+        || !day.bytes().all(|byte| byte.is_ascii_digit())
     {
         return text;
     }
@@ -424,7 +461,7 @@ fn canonicalize_date(text: &str) -> String {
 }
 
 fn canonicalize_time(text: &str) -> String {
-    let text = text.trim().replace('：', ":").replace('.', ":");
+    let text = text.trim().replace(['：', '.'], ":");
     let mut parts = text.split(':');
     let Some(hour) = parts.next() else {
         return text;
@@ -451,8 +488,12 @@ pub fn parse_cron_end(text: &str, now: DateTime<Local>) -> Result<Option<i64>, S
     if raw.is_empty() {
         return Ok(None);
     }
-    let date = NaiveDate::parse_from_str(&canonicalize_date(raw), "%Y-%m-%d")
-        .map_err(|_| format!("结束日期无效，请使用 YYYY-MM-DD，例如 {}", now.format("%Y-%m-%d")))?;
+    let date = NaiveDate::parse_from_str(&canonicalize_date(raw), "%Y-%m-%d").map_err(|_| {
+        format!(
+            "结束日期无效，请使用 YYYY-MM-DD，例如 {}",
+            now.format("%Y-%m-%d")
+        )
+    })?;
     let local = date
         .and_hms_opt(23, 59, 59)
         .and_then(|dt| dt.and_local_timezone(Local).single())
@@ -507,7 +548,10 @@ pub fn parse_cron(text: &str) -> Result<Cron, String> {
     for (index, field) in fields.iter().enumerate() {
         if field.contains(['L', 'l']) && index != 2 {
             let labels = ["分钟", "小时", "日", "月", "周"];
-            return Err(format!("L 只能用在日字段（每月最后一天），{}字段不支持", labels[index]));
+            return Err(format!(
+                "L 只能用在日字段（每月最后一天），{}字段不支持",
+                labels[index]
+            ));
         }
     }
     let labels = ["分钟", "小时", "日", "月", "周"];
@@ -538,9 +582,9 @@ pub fn next_cron_times(
     let mut times = Vec::with_capacity(count);
     let mut cursor = now;
     for _ in 0..(count * 40).max(40) {
-        let next = cron.find_next_occurrence(&cursor, false).map_err(|error| {
-            format!("无法计算下一次执行时间：{error}")
-        })?;
+        let next = cron
+            .find_next_occurrence(&cursor, false)
+            .map_err(|error| format!("无法计算下一次执行时间：{error}"))?;
         if next > horizon {
             break;
         }
@@ -558,14 +602,30 @@ pub fn next_cron_times(
 
 fn month_names() -> Vec<(&'static str, u32)> {
     vec![
-        ("JAN", 1), ("FEB", 2), ("MAR", 3), ("APR", 4), ("MAY", 5), ("JUN", 6),
-        ("JUL", 7), ("AUG", 8), ("SEP", 9), ("OCT", 10), ("NOV", 11), ("DEC", 12),
+        ("JAN", 1),
+        ("FEB", 2),
+        ("MAR", 3),
+        ("APR", 4),
+        ("MAY", 5),
+        ("JUN", 6),
+        ("JUL", 7),
+        ("AUG", 8),
+        ("SEP", 9),
+        ("OCT", 10),
+        ("NOV", 11),
+        ("DEC", 12),
     ]
 }
 
 fn dow_names() -> Vec<(&'static str, u32)> {
     vec![
-        ("SUN", 0), ("MON", 1), ("TUE", 2), ("WED", 3), ("THU", 4), ("FRI", 5), ("SAT", 6),
+        ("SUN", 0),
+        ("MON", 1),
+        ("TUE", 2),
+        ("WED", 3),
+        ("THU", 4),
+        ("FRI", 5),
+        ("SAT", 6),
     ]
 }
 
@@ -622,7 +682,10 @@ fn check_part(
         if start.is_empty() || end.is_empty() || end.contains('-') {
             return Err(format!("{label}字段的范围格式不正确"));
         }
-        (resolve_token(start, label, range, names)?, resolve_token(end, label, range, names)?)
+        (
+            resolve_token(start, label, range, names)?,
+            resolve_token(end, label, range, names)?,
+        )
     } else {
         let value = resolve_token(base, label, range, names)?;
         (value, value)
@@ -642,7 +705,10 @@ fn resolve_token(
 ) -> Result<u32, String> {
     if token.bytes().all(|byte| byte.is_ascii_digit()) {
         if token.len() > 3 {
-            return Err(format!("{label}字段的数字超出范围（{}–{}）", range.0, range.1));
+            return Err(format!(
+                "{label}字段的数字超出范围（{}–{}）",
+                range.0, range.1
+            ));
         }
         let value: u32 = token.parse().map_err(|_| format!("{label}字段数字无效"))?;
         if value < range.0 || value > range.1 {
@@ -659,7 +725,11 @@ fn resolve_token(
             if names.is_empty() {
                 format!("{label}字段含有无法识别的内容“{token}”")
             } else {
-                let joined = names.iter().map(|(name, _)| *name).collect::<Vec<_>>().join("、");
+                let joined = names
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join("、");
                 format!("{label}字段不认识“{token}”，可用数字或 {joined}")
             }
         })
@@ -725,12 +795,18 @@ mod tests {
     #[test]
     fn at_time_must_be_in_the_future_and_minute_aligned() {
         let now = now();
-        assert!(parse_at("2026-10-17", "15:30", now).unwrap_err().contains("晚于"));
+        assert!(parse_at("2026-10-17", "15:30", now)
+            .unwrap_err()
+            .contains("晚于"));
         assert!(parse_at("2026-10-17", "15:31", now).is_ok());
         assert!(parse_at("2026/10/18", "09：05", now).is_ok());
         assert!(parse_at("", "09:00", now).unwrap_err().contains("日期"));
-        assert!(parse_at("2026-02-31", "09:00", now).unwrap_err().contains("日期"));
-        assert!(parse_at("2026-10-18", "24:00", now).unwrap_err().contains("时间"));
+        assert!(parse_at("2026-02-31", "09:00", now)
+            .unwrap_err()
+            .contains("日期"));
+        assert!(parse_at("2026-10-18", "24:00", now)
+            .unwrap_err()
+            .contains("时间"));
         assert!(parse_at("2026-10-18", "9:7", now).is_ok());
     }
 
@@ -783,7 +859,10 @@ mod tests {
         let reminder = build_reminder(&draft, None, now, 0).unwrap();
         assert_eq!(reminder.title, "站会 提醒");
         match reminder.schedule {
-            Schedule::Delay { minutes, fire_at_ms } => {
+            Schedule::Delay {
+                minutes,
+                fire_at_ms,
+            } => {
                 assert_eq!(minutes, 10);
                 assert!(fire_at_ms > now_ms(now));
             }
@@ -853,9 +932,13 @@ mod tests {
         let now = now();
         // 结束日期：空合法；过去不合法；未来合法并取当天 23:59:59。
         assert_eq!(parse_cron_end("", now).unwrap(), None);
-        assert!(parse_cron_end("2026-10-16", now).unwrap_err().contains("晚于"));
+        assert!(parse_cron_end("2026-10-16", now)
+            .unwrap_err()
+            .contains("晚于"));
         assert!(parse_cron_end("2026/10/20", now).is_ok());
-        assert!(parse_cron_end("2026-13-01", now).unwrap_err().contains("无效"));
+        assert!(parse_cron_end("2026-13-01", now)
+            .unwrap_err()
+            .contains("无效"));
         // 次数：空合法；0 和非数字不合法。
         assert_eq!(parse_cron_max("").unwrap(), None);
         assert_eq!(parse_cron_max("3").unwrap(), Some(3));

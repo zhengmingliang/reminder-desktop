@@ -75,7 +75,11 @@ pub fn due_reminders(reminders: &[Reminder], now: DateTime<Local>) -> Vec<DueHit
 }
 
 /// Cron 是否已结束：超过结束日期，或已触发次数达到上限。
-fn cron_finished(reminder: &Reminder, end_date_ms: Option<i64>, max_occurrences: Option<u32>) -> bool {
+fn cron_finished(
+    reminder: &Reminder,
+    end_date_ms: Option<i64>,
+    max_occurrences: Option<u32>,
+) -> bool {
     if let Some(max) = max_occurrences {
         if reminder.occurrence_count >= max {
             return true;
@@ -315,7 +319,11 @@ fn latest_cron_hit(
     Some((latest, if truncated { 100 } else { extra }))
 }
 
-fn binary_latest(cron: &Cron, after: DateTime<Local>, now: DateTime<Local>) -> Option<DateTime<Local>> {
+fn binary_latest(
+    cron: &Cron,
+    after: DateTime<Local>,
+    now: DateTime<Local>,
+) -> Option<DateTime<Local>> {
     let mut lo = after;
     let mut hi = now;
     let mut best = None;
@@ -415,7 +423,10 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
     let summary = match &reminder.schedule {
         Schedule::Delay { minutes, .. } => format!("延迟 · {minutes} 分钟"),
         Schedule::At { fire_at_ms } => {
-            format!("指定时间 · {}", format_point(millis_to_local(*fire_at_ms), now, false))
+            format!(
+                "指定时间 · {}",
+                format_point(millis_to_local(*fire_at_ms), now, false)
+            )
         }
         Schedule::Cron { expression, .. } => {
             let shown = if expression.chars().count() > 28 {
@@ -438,7 +449,10 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
         match &reminder.schedule {
             Schedule::Delay { .. } => "暂停 · 启用后从当前时间重新计时".to_string(),
             Schedule::At { fire_at_ms } => {
-                format!("暂停 · {}", format_point(millis_to_local(*fire_at_ms), now, false))
+                format!(
+                    "暂停 · {}",
+                    format_point(millis_to_local(*fire_at_ms), now, false)
+                )
             }
             Schedule::Cron { .. } => "暂停 · 启用后从下一周期继续".to_string(),
         }
@@ -453,7 +467,8 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
         .last_fired_at_ms
         .map(|ms| format_point(millis_to_local(ms), now, false))
         .unwrap_or_default();
-    let scheduled_text = reminder.snooze_until_ms
+    let scheduled_text = reminder
+        .snooze_until_ms
         .filter(|_| reminder.enabled)
         .map(|ms| format_point(millis_to_local(ms), now, true))
         .unwrap_or_else(|| match &reminder.schedule {
@@ -471,9 +486,7 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
                 Schedule::Delay { fire_at_ms, .. } | Schedule::At { fire_at_ms } => {
                     Some(millis_to_local(*fire_at_ms))
                 }
-                Schedule::Cron { .. } => {
-                    next_occurrence_ms(reminder).map(millis_to_local)
-                }
+                Schedule::Cron { .. } => next_occurrence_ms(reminder).map(millis_to_local),
             }
         };
         next_at
@@ -693,7 +706,10 @@ pub fn today_timeline(reminders: &[Reminder], now: DateTime<Local>) -> Vec<Timel
 
     // 在「现在」的位置插入分割线：过去与未来都存在时才有意义。
     if entries.iter().any(|entry| entry.at_ms > now_ms) {
-        let at = entries.iter().position(|entry| entry.at_ms > now_ms).unwrap_or(entries.len());
+        let at = entries
+            .iter()
+            .position(|entry| entry.at_ms > now_ms)
+            .unwrap_or(entries.len());
         entries.insert(
             at,
             TimelineEntry {
@@ -725,7 +741,11 @@ pub fn time_bucket(reminder: &Reminder, now: DateTime<Local>) -> &'static str {
         return "paused";
     }
     if reminder.status == Status::Fired {
-        return if reminder.acknowledged_at_ms.is_some() { "done" } else { "fired" };
+        return if reminder.acknowledged_at_ms.is_some() {
+            "done"
+        } else {
+            "fired"
+        };
     }
     let Some(next) = next_wake(std::slice::from_ref(reminder), now) else {
         return "later";
@@ -768,25 +788,24 @@ fn local_day_start(now: DateTime<Local>) -> DateTime<Local> {
         .date_naive()
         .and_hms_opt(0, 0, 0)
         .unwrap_or_else(|| now.naive_local());
-    Local
-        .from_local_datetime(&naive)
-        .single()
-        .unwrap_or(now)
+    Local.from_local_datetime(&naive).single().unwrap_or(now)
 }
 
 fn local_to_millis(time: DateTime<Local>) -> i64 {
     time.timestamp_millis()
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{REMINDER_CAP, Schedule, Status};
+    use crate::model::{Schedule, Status, REMINDER_CAP};
     use chrono::TimeZone;
 
     fn fixed(y: i32, m: u32, d: u32, h: u32, mi: u32, s: u32) -> DateTime<Local> {
-        Local.with_ymd_and_hms(y, m, d, h, mi, s).single().expect("valid")
+        Local
+            .with_ymd_and_hms(y, m, d, h, mi, s)
+            .single()
+            .expect("valid")
     }
 
     fn sample(schedule: Schedule, enabled: bool, status: Status) -> Reminder {
@@ -821,7 +840,9 @@ mod tests {
         let now = fixed(2026, 10, 20, 10, 0, 0);
         let at = |day: u32, hour: u32| {
             sample(
-                Schedule::At { fire_at_ms: fixed(2026, 10, day, hour, 0, 0).timestamp_millis() },
+                Schedule::At {
+                    fire_at_ms: fixed(2026, 10, day, hour, 0, 0).timestamp_millis(),
+                },
                 true,
                 Status::Pending,
             )
@@ -849,7 +870,9 @@ mod tests {
     fn fired_badge_splits_acknowledged_and_ignored() {
         let now = fixed(2026, 10, 20, 10, 0, 0);
         let mut item = sample(
-            Schedule::At { fire_at_ms: now.timestamp_millis() },
+            Schedule::At {
+                fire_at_ms: now.timestamp_millis(),
+            },
             true,
             Status::Fired,
         );
@@ -892,7 +915,14 @@ mod tests {
         assert!(due_reminders(&[due], now)[0].late);
         let waiting = sample(Schedule::At { fire_at_ms: future }, true, Status::Pending);
         assert!(due_reminders(&[waiting], now).is_empty());
-        let paused = sample(Schedule::Delay { minutes: 5, fire_at_ms: past }, false, Status::Pending);
+        let paused = sample(
+            Schedule::Delay {
+                minutes: 5,
+                fire_at_ms: past,
+            },
+            false,
+            Status::Pending,
+        );
         assert!(due_reminders(&[paused], now).is_empty());
         let fired = sample(Schedule::At { fire_at_ms: past }, true, Status::Fired);
         assert!(due_reminders(&[fired], now).is_empty());
@@ -902,7 +932,11 @@ mod tests {
     fn cron_fires_once_and_collapses_missed_slots() {
         let now = fixed(2026, 10, 17, 12, 0, 10);
         let mut reminder = sample(
-            Schedule::Cron { expression: "0 * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "0 * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -923,7 +957,11 @@ mod tests {
     fn fresh_cron_does_not_backfill_before_save() {
         let now = fixed(2026, 10, 17, 12, 30, 0);
         let mut reminder = sample(
-            Schedule::Cron { expression: "* * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "* * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -936,7 +974,9 @@ mod tests {
     fn snooze_waits_then_fires_a_one_shot_again() {
         let now = fixed(2026, 10, 17, 12, 0, 0);
         let mut reminder = sample(
-            Schedule::At { fire_at_ms: now_ms(now - Duration::hours(1)) },
+            Schedule::At {
+                fire_at_ms: now_ms(now - Duration::hours(1)),
+            },
             false,
             Status::Fired,
         );
@@ -958,7 +998,11 @@ mod tests {
     fn snoozed_cron_does_not_dump_missed_slots() {
         let now = fixed(2026, 10, 17, 12, 0, 0);
         let mut reminder = sample(
-            Schedule::Cron { expression: "0 * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "0 * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -980,14 +1024,20 @@ mod tests {
         let scheduled = fixed(2026, 10, 17, 9, 0, 0);
         let wake = fixed(2026, 10, 17, 18, 30, 0); // 电脑睡了 9.5 小时
         let reminder = sample(
-            Schedule::At { fire_at_ms: now_ms(scheduled) },
+            Schedule::At {
+                fire_at_ms: now_ms(scheduled),
+            },
             true,
             Status::Pending,
         );
         let hits = due_reminders(std::slice::from_ref(&reminder), wake);
         assert_eq!(hits.len(), 1);
         assert!(hits[0].late, "唤醒时已过点，应标记为错过");
-        assert_eq!(hits[0].occurrence_ms, now_ms(scheduled), "补发仍显示原定时刻");
+        assert_eq!(
+            hits[0].occurrence_ms,
+            now_ms(scheduled),
+            "补发仍显示原定时刻"
+        );
         // 调度线程不该再长睡：过期的提醒应让下一次唤醒立刻返回 now。
         assert_eq!(next_wake(std::slice::from_ref(&reminder), wake), Some(wake));
     }
@@ -997,7 +1047,11 @@ mod tests {
         let origin = fixed(2026, 10, 10, 9, 0, 0);
         let now = origin + Duration::days(5);
         let mut reminder = sample(
-            Schedule::Cron { expression: "* * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "* * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -1007,14 +1061,19 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].missed, 100, "长期离线后错过次数封顶，不逐条补发");
         let at = millis_to_local(hits[0].occurrence_ms);
-        assert!(at <= now && now - at < Duration::seconds(60), "只取最近一次");
+        assert!(
+            at <= now && now - at < Duration::seconds(60),
+            "只取最近一次"
+        );
     }
 
     #[test]
     fn clock_jump_backward_does_not_fire_a_pending_one_shot_early() {
         let armed = fixed(2026, 10, 17, 12, 0, 0);
         let reminder = sample(
-            Schedule::At { fire_at_ms: now_ms(armed) },
+            Schedule::At {
+                fire_at_ms: now_ms(armed),
+            },
             true,
             Status::Pending,
         );
@@ -1025,14 +1084,19 @@ mod tests {
             Some(armed),
             "回拨后应等到原定时刻，而不是立刻触发"
         );
-        assert_eq!(due_reminders(std::slice::from_ref(&reminder), armed).len(), 1);
+        assert_eq!(
+            due_reminders(std::slice::from_ref(&reminder), armed).len(),
+            1
+        );
     }
 
     #[test]
     fn clock_jump_forward_marks_the_one_shot_late() {
         let armed = fixed(2026, 10, 17, 12, 0, 0);
         let reminder = sample(
-            Schedule::At { fire_at_ms: now_ms(armed) },
+            Schedule::At {
+                fire_at_ms: now_ms(armed),
+            },
             true,
             Status::Pending,
         );
@@ -1046,41 +1110,84 @@ mod tests {
     fn early_window_fires_once_and_the_real_fire_still_happens() {
         let fire = fixed(2026, 10, 17, 12, 0, 0);
         let mut reminder = sample(
-            Schedule::At { fire_at_ms: now_ms(fire) },
+            Schedule::At {
+                fire_at_ms: now_ms(fire),
+            },
             true,
             Status::Pending,
         );
         reminder.early_minutes = 10;
         // 提前窗口（11:50）之前不弹。
-        assert!(early_reminders(std::slice::from_ref(&reminder), fire - Duration::minutes(11)).is_empty());
+        assert!(early_reminders(
+            std::slice::from_ref(&reminder),
+            fire - Duration::minutes(11)
+        )
+        .is_empty());
         // 进入窗口弹一次。
-        let hits = early_reminders(std::slice::from_ref(&reminder), fire - Duration::minutes(10));
+        let hits = early_reminders(
+            std::slice::from_ref(&reminder),
+            fire - Duration::minutes(10),
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].occurrence_ms, now_ms(fire));
         assert_eq!(hits[0].early_minutes, 10);
         // 窗口内不触发真实提醒。
-        assert!(due_reminders(std::slice::from_ref(&reminder), fire - Duration::minutes(10)).is_empty());
+        assert!(due_reminders(
+            std::slice::from_ref(&reminder),
+            fire - Duration::minutes(10)
+        )
+        .is_empty());
         // 标记后同一触发点不再弹。
         crate::validate::mark_early_sent(&mut reminder, now_ms(fire), fire - Duration::minutes(10));
-        assert!(early_reminders(std::slice::from_ref(&reminder), fire - Duration::minutes(9)).is_empty());
+        assert!(
+            early_reminders(std::slice::from_ref(&reminder), fire - Duration::minutes(9))
+                .is_empty()
+        );
         // 到点后提前提醒不再补，真实提醒照常。
         assert!(early_reminders(std::slice::from_ref(&reminder), fire).is_empty());
-        assert_eq!(due_reminders(std::slice::from_ref(&reminder), fire).len(), 1);
+        assert_eq!(
+            due_reminders(std::slice::from_ref(&reminder), fire).len(),
+            1
+        );
     }
 
     #[test]
     fn early_skips_zero_minutes_paused_fired_and_snoozed() {
         let fire = fixed(2026, 10, 17, 12, 0, 0);
         let in_window = fire - Duration::minutes(5);
-        let zero = sample(Schedule::At { fire_at_ms: now_ms(fire) }, true, Status::Pending);
+        let zero = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(fire),
+            },
+            true,
+            Status::Pending,
+        );
         assert!(early_reminders(std::slice::from_ref(&zero), in_window).is_empty());
-        let mut paused = sample(Schedule::At { fire_at_ms: now_ms(fire) }, false, Status::Pending);
+        let mut paused = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(fire),
+            },
+            false,
+            Status::Pending,
+        );
         paused.early_minutes = 10;
         assert!(early_reminders(std::slice::from_ref(&paused), in_window).is_empty());
-        let mut fired = sample(Schedule::At { fire_at_ms: now_ms(fire) }, true, Status::Fired);
+        let mut fired = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(fire),
+            },
+            true,
+            Status::Fired,
+        );
         fired.early_minutes = 10;
         assert!(early_reminders(std::slice::from_ref(&fired), in_window).is_empty());
-        let mut snoozed = sample(Schedule::At { fire_at_ms: now_ms(fire) }, true, Status::Pending);
+        let mut snoozed = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(fire),
+            },
+            true,
+            Status::Pending,
+        );
         snoozed.early_minutes = 10;
         snoozed.snooze_until_ms = Some(now_ms(fire + Duration::minutes(5)));
         assert!(early_reminders(std::slice::from_ref(&snoozed), in_window).is_empty());
@@ -1090,7 +1197,11 @@ mod tests {
     fn early_uses_the_next_cron_occurrence() {
         let origin = fixed(2026, 10, 17, 11, 0, 0);
         let mut reminder = sample(
-            Schedule::Cron { expression: "0 * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "0 * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -1098,13 +1209,24 @@ mod tests {
         reminder.last_occurrence_ms = Some(now_ms(origin));
         reminder.early_minutes = 10;
         // 下一个整点是 12:00，提前窗口从 11:50 开始。
-        assert!(early_reminders(std::slice::from_ref(&reminder), fixed(2026, 10, 17, 11, 49, 0)).is_empty());
-        let hits = early_reminders(std::slice::from_ref(&reminder), fixed(2026, 10, 17, 11, 50, 0));
+        assert!(early_reminders(
+            std::slice::from_ref(&reminder),
+            fixed(2026, 10, 17, 11, 49, 0)
+        )
+        .is_empty());
+        let hits = early_reminders(
+            std::slice::from_ref(&reminder),
+            fixed(2026, 10, 17, 11, 50, 0),
+        );
         assert_eq!(hits.len(), 1);
         let occurrence = millis_to_local(hits[0].occurrence_ms);
         assert_eq!((occurrence.hour(), occurrence.minute()), (12, 0));
         crate::validate::mark_early_sent(&mut reminder, hits[0].occurrence_ms, origin);
-        assert!(early_reminders(std::slice::from_ref(&reminder), fixed(2026, 10, 17, 11, 55, 0)).is_empty());
+        assert!(early_reminders(
+            std::slice::from_ref(&reminder),
+            fixed(2026, 10, 17, 11, 55, 0)
+        )
+        .is_empty());
     }
 
     #[test]
@@ -1122,13 +1244,24 @@ mod tests {
         reminder.created_at_ms = now_ms(origin);
         reminder.last_occurrence_ms = Some(now_ms(origin));
         // 11:00 的触发点在结束日期前，正常弹。
-        let hits = due_reminders(std::slice::from_ref(&reminder), fixed(2026, 10, 17, 11, 0, 10));
+        let hits = due_reminders(
+            std::slice::from_ref(&reminder),
+            fixed(2026, 10, 17, 11, 0, 10),
+        );
         assert_eq!(hits.len(), 1);
         // 13:00 再看：最近一次触发点 13:00 已过结束时间 12:00，不弹。
-        assert!(due_reminders(std::slice::from_ref(&reminder), fixed(2026, 10, 17, 13, 0, 10)).is_empty());
+        assert!(due_reminders(
+            std::slice::from_ref(&reminder),
+            fixed(2026, 10, 17, 13, 0, 10)
+        )
+        .is_empty());
         // 把已处理的触发点推进到 13:00 后，next_occurrence 应返回 None（下一个 14:00 超过结束日期）。
         reminder.last_occurrence_ms = Some(now_ms(fixed(2026, 10, 17, 13, 0, 0)));
-        assert_eq!(next_occurrence_ms(&reminder), None, "下一个整点 14:00 超过结束日期");
+        assert_eq!(
+            next_occurrence_ms(&reminder),
+            None,
+            "下一个整点 14:00 超过结束日期"
+        );
 
         // 次数限制：已触发 3 次、上限 3 次后不再弹。
         let mut capped = sample(
@@ -1147,7 +1280,11 @@ mod tests {
         assert_eq!(due_reminders(std::slice::from_ref(&capped), later).len(), 1);
         crate::validate::apply_fire(&mut capped, now_ms(fixed(2026, 10, 17, 9, 0, 0)), later);
         assert_eq!(capped.occurrence_count, 3);
-        assert!(due_reminders(std::slice::from_ref(&capped), fixed(2026, 10, 17, 10, 0, 10)).is_empty());
+        assert!(due_reminders(
+            std::slice::from_ref(&capped),
+            fixed(2026, 10, 17, 10, 0, 10)
+        )
+        .is_empty());
         assert_eq!(next_occurrence_ms(&capped), None);
     }
 
@@ -1155,14 +1292,19 @@ mod tests {
     fn next_wake_also_wakes_at_the_early_point() {
         let fire = fixed(2026, 10, 17, 12, 0, 0);
         let mut reminder = sample(
-            Schedule::At { fire_at_ms: now_ms(fire) },
+            Schedule::At {
+                fire_at_ms: now_ms(fire),
+            },
             true,
             Status::Pending,
         );
         reminder.early_minutes = 10;
         let early = fire - Duration::minutes(10);
         assert_eq!(
-            next_wake(std::slice::from_ref(&reminder), fire - Duration::minutes(30)),
+            next_wake(
+                std::slice::from_ref(&reminder),
+                fire - Duration::minutes(30)
+            ),
             Some(early),
             "应先睡到提前点"
         );
@@ -1199,7 +1341,11 @@ mod tests {
         assert_eq!(next_wake(std::slice::from_ref(&snoozed), now), None);
 
         let mut early = sample(
-            Schedule::Cron { expression: "0 * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "0 * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -1210,7 +1356,11 @@ mod tests {
         assert!(early_reminders(std::slice::from_ref(&early), now).is_empty());
 
         let mut skipped = sample(
-            Schedule::Cron { expression: "0 * * * *".into(), end_date_ms: None, max_occurrences: None },
+            Schedule::Cron {
+                expression: "0 * * * *".into(),
+                end_date_ms: None,
+                max_occurrences: None,
+            },
             true,
             Status::Recurring,
         );
@@ -1221,7 +1371,9 @@ mod tests {
         assert!(skipped_reminders(std::slice::from_ref(&skipped), now).is_empty());
 
         let mut waiting = sample(
-            Schedule::At { fire_at_ms: now_ms(now + Duration::minutes(5)) },
+            Schedule::At {
+                fire_at_ms: now_ms(now + Duration::minutes(5)),
+            },
             true,
             Status::Pending,
         );
@@ -1258,7 +1410,10 @@ mod tests {
         crate::validate::apply_skip(&mut reminder, skips[0].occurrence_ms, now);
         assert_eq!(reminder.skip_occurrence_ms, None);
         assert!(skipped_reminders(std::slice::from_ref(&reminder), now).is_empty());
-        let hits = due_reminders(std::slice::from_ref(&reminder), fixed(2026, 10, 17, 10, 0, 10));
+        let hits = due_reminders(
+            std::slice::from_ref(&reminder),
+            fixed(2026, 10, 17, 10, 0, 10),
+        );
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].occurrence_ms, now_ms(fixed(2026, 10, 17, 10, 0, 0)));
     }
@@ -1303,12 +1458,17 @@ mod tests {
     fn delay_stores_absolute_time_so_a_timezone_shift_does_not_move_it() {
         let at = fixed(2026, 10, 17, 12, 0, 0);
         let reminder = sample(
-            Schedule::Delay { minutes: 5, fire_at_ms: now_ms(at) },
+            Schedule::Delay {
+                minutes: 5,
+                fire_at_ms: now_ms(at),
+            },
             true,
             Status::Pending,
         );
         // 换时区或夏令时只改本地显示，不改毫秒时间戳，触发点保持不变。
-        assert!(due_reminders(std::slice::from_ref(&reminder), at - Duration::seconds(1)).is_empty());
+        assert!(
+            due_reminders(std::slice::from_ref(&reminder), at - Duration::seconds(1)).is_empty()
+        );
         let hits = due_reminders(std::slice::from_ref(&reminder), at);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].occurrence_ms, now_ms(at));
@@ -1327,12 +1487,20 @@ mod tests {
             // 贴近真实使用：多数是一次性提醒，少量每小时 Cron，极少数每分钟 Cron。
             let mut reminder = match i % 10 {
                 0 => sample(
-                    Schedule::Cron { expression: "* * * * *".into(), end_date_ms: None, max_occurrences: None },
+                    Schedule::Cron {
+                        expression: "* * * * *".into(),
+                        end_date_ms: None,
+                        max_occurrences: None,
+                    },
                     true,
                     Status::Recurring,
                 ),
                 1..=3 => sample(
-                    Schedule::Cron { expression: "0 * * * *".into(), end_date_ms: None, max_occurrences: None },
+                    Schedule::Cron {
+                        expression: "0 * * * *".into(),
+                        end_date_ms: None,
+                        max_occurrences: None,
+                    },
                     true,
                     Status::Recurring,
                 ),
@@ -1347,7 +1515,8 @@ mod tests {
             };
             reminder.id = format!("r{i}");
             reminder.created_at_ms = now_ms(now - Duration::days(3));
-            reminder.last_occurrence_ms = Some(now_ms(now - Duration::minutes((i as i64 % 180) + 1)));
+            reminder.last_occurrence_ms =
+                Some(now_ms(now - Duration::minutes((i as i64 % 180) + 1)));
             reminders.push(reminder);
         }
 
@@ -1380,7 +1549,13 @@ mod tests {
         // release 构建大约快一个数量级（5000 条这一档 timeline 约几十毫秒）。
         assert!(due_ms.as_millis() < 1_000, "due_reminders 太慢：{due_ms:?}");
         assert!(wake_ms.as_millis() < 100, "next_wake 太慢：{wake_ms:?}");
-        assert!(timeline_ms.as_millis() < 1_000, "today_timeline 太慢：{timeline_ms:?}");
-        assert!(preview_ms.as_millis() < 100, "next_cron_times 太慢：{preview_ms:?}");
+        assert!(
+            timeline_ms.as_millis() < 1_000,
+            "today_timeline 太慢：{timeline_ms:?}"
+        );
+        assert!(
+            preview_ms.as_millis() < 100,
+            "next_cron_times 太慢：{preview_ms:?}"
+        );
     }
 }

@@ -30,9 +30,7 @@ pub fn check_sound_file(path: &str) -> Result<(), String> {
         return Ok(());
     }
     let file_path = Path::new(trimmed);
-    let meta = std::fs::metadata(file_path).map_err(|_| {
-        format!("铃声文件不存在：{trimmed}")
-    })?;
+    let meta = std::fs::metadata(file_path).map_err(|_| format!("铃声文件不存在：{trimmed}"))?;
     if !meta.is_file() {
         return Err("铃声路径不是文件".into());
     }
@@ -96,7 +94,9 @@ mod tests {
     #[test]
     fn empty_path_means_default() {
         assert!(check_sound_file("  ").is_ok());
-        assert!(check_sound_file("/no/such/file.wav").unwrap_err().contains("不存在"));
+        assert!(check_sound_file("/no/such/file.wav")
+            .unwrap_err()
+            .contains("不存在"));
         assert!(check_sound_file("/dev/null").is_err());
     }
 }
