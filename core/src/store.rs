@@ -15,10 +15,26 @@ struct FileData {
     reminders: Vec<Reminder>,
 }
 
+/// 数据打不开的原因。决定界面给什么样的引导。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockKind {
+    /// 主文件与 `.bak` 都坏了，原文件已隔离成 `.broken`。
+    Corrupt,
+    /// 数据文件版本比当前程序新：能读不能写。
+    NewerVersion { found: u32, supported: u32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Blocked {
+    pub kind: BlockKind,
+    /// 给用户看的一句话。
+    pub message: String,
+}
+
 pub struct Store {
     path: PathBuf,
     pub reminders: Vec<Reminder>,
-    persist_blocked: Option<String>,
+    persist_blocked: Option<Blocked>,
     repaired: bool,
 }
 
@@ -43,10 +59,20 @@ impl Store {
                 }
                 store
             }
-            Load::Blocked(reason) => Self {
+            Load::ReadOnly {
+                reminders,
+                repaired,
+                blocked,
+            } => Self {
+                path,
+                reminders,
+                persist_blocked: Some(blocked),
+                repaired,
+            },
+            Load::Blocked(blocked) => Self {
                 path,
                 reminders: Vec::new(),
-                persist_blocked: Some(reason),
+                persist_blocked: Some(blocked),
                 repaired: false,
             },
         }
@@ -62,7 +88,19 @@ impl Store {
     }
 
     pub fn persist_block_reason(&self) -> Option<&str> {
-        self.persist_blocked.as_deref()
+        self.persist_blocked
+            .as_ref()
+            .map(|blocked| blocked.message.as_str())
+    }
+
+    /// 打不开的具体原因，界面据此决定给哪种恢复引导。
+    pub fn block(&self) -> Option<&Blocked> {
+        self.persist_blocked.as_ref()
+    }
+
+    /// 现在是不是只读模式：能看、能导出，但保存会被拒绝。
+    pub fn read_only(&self) -> bool {
+        self.persist_blocked.is_some()
     }
 
     pub fn upsert(&mut self, reminder: Reminder) -> Result<(), String> {
@@ -251,6 +289,39 @@ impl Store {
         list_backup_files(&self.backup_dir())
     }
 
+    /// 恢复失败等情况下重新锁回只读，让界面状态和数据真实情况一致。
+    pub fn mark_read_only(&mut self, reason: &str) {
+        self.persist_blocked = Some(Blocked {
+            kind: BlockKind::Corrupt,
+            message: reason.to_string(),
+        });
+    }
+
+    /// 只读模式下把当前能读到的数据导出成一个 JSON 文件，写到数据目录的 export/。
+    /// 这是用户「先备份再升级」那一步的落点：不需要写主数据文件。
+    pub fn export_snapshot(&self, data_dir: &Path) -> Result<Vec<PathBuf>, String> {
+        let dir = data_dir.join("export");
+        fs::create_dir_all(&dir).map_err(|error| format!("无法创建导出目录：{error}"))?;
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let json_path = dir.join(format!("readonly-{stamp}.json"));
+        let text = crate::transfer::to_json(&self.reminders, chrono::Local::now())?;
+        fs::write(&json_path, text).map_err(|error| format!("写入导出文件失败：{error}"))?;
+        // 顺手导一份 .ics：只读场景下用户往往是想把提醒搬到别处继续用。
+        let ics_path = dir.join(format!("readonly-{stamp}.ics"));
+        fs::write(
+            &ics_path,
+            crate::transfer::to_ics(&self.reminders, chrono::Local::now()),
+        )
+        .map_err(|error| format!("写入日历文件失败：{error}"))?;
+        Ok(vec![json_path, ics_path])
+    }
+
+    /// 从恢复引导里选了一份备份：这是用户显式许可的一次写入，所以先解除只读。
+    /// 只用于「损坏」和「版本过新」两种场景；解除后调用方要刷新界面状态。
+    pub fn leave_read_only(&mut self) {
+        self.persist_blocked = None;
+    }
+
     /// 用一份备份替换当前提醒。替换前会先备份当前数据，恢复后仍可撤回。
     /// 返回恢复后的提醒条数。
     pub fn restore(&mut self, backup: &Path) -> Result<usize, String> {
@@ -276,8 +347,8 @@ impl Store {
     }
 
     fn ensure_writable(&self) -> Result<(), String> {
-        if let Some(reason) = &self.persist_blocked {
-            return Err(reason.clone());
+        if let Some(blocked) = &self.persist_blocked {
+            return Err(blocked.message.clone());
         }
         Ok(())
     }
@@ -301,7 +372,13 @@ enum Load {
         reminders: Vec<Reminder>,
         repaired: bool,
     },
-    Blocked(String),
+    /// 数据能读，但要锁成只读（版本比程序新）。
+    ReadOnly {
+        reminders: Vec<Reminder>,
+        repaired: bool,
+        blocked: Blocked,
+    },
+    Blocked(Blocked),
 }
 
 fn load_file(path: &Path) -> Load {
@@ -321,20 +398,46 @@ fn load_file(path: &Path) -> Load {
                 }
             }
             quarantine(path);
-            Load::Blocked(format!(
-                "提醒数据损坏，已保留原文件并停止写入，避免覆盖。{error}"
-            ))
+            Load::Blocked(Blocked {
+                kind: BlockKind::Corrupt,
+                message: format!("提醒数据损坏，已保留原文件并进入只读模式，避免覆盖。{error}"),
+            })
         }
     }
 }
 
 fn accept(path: &Path, data: FileData, repaired: bool) -> Load {
     if data.version == 0 || data.version > VERSION {
-        Load::Blocked(format!(
-            "数据文件版本是 {}，当前程序只认识版本 {VERSION}。为避免覆盖，已暂停保存。文件：{}",
-            data.version,
-            path.display()
-        ))
+        // 版本比程序新：数据本身没问题，是程序旧了。这种要放行查看，只拒绝写入，
+        // 用户才能先导出备份、再升级程序，而不是被卡在「能看不能存」又不知道怎么办。
+        if data.version > VERSION {
+            return Load::ReadOnly {
+                reminders: data.reminders,
+                repaired,
+                blocked: Blocked {
+                    kind: BlockKind::NewerVersion {
+                        found: data.version,
+                        supported: VERSION,
+                    },
+                    message: format!(
+                        "数据文件版本是 {}，当前程序只认识版本 {VERSION}。已进入只读模式：可以查看和导出，但不能保存。请先导出备份再升级程序。文件：{}",
+                        data.version,
+                        path.display()
+                    ),
+                },
+            };
+        }
+        Load::Blocked(Blocked {
+            kind: BlockKind::NewerVersion {
+                found: data.version,
+                supported: VERSION,
+            },
+            message: format!(
+                "数据文件版本是 {}，当前程序只认识版本 {VERSION}。为避免覆盖，已暂停保存。文件：{}",
+                data.version,
+                path.display()
+            ),
+        })
     } else {
         Load::Ready {
             reminders: data.reminders,
@@ -614,12 +717,50 @@ mod tests {
         let blocked = Store::open(path.clone());
         assert!(blocked.reminders.is_empty());
         assert!(blocked.persist_block_reason().unwrap().contains("损坏"));
+        assert_eq!(
+            blocked.block().map(|reason| reason.kind.clone()),
+            Some(BlockKind::Corrupt),
+            "两份都坏时原因应是「损坏」，界面要给恢复引导"
+        );
         let error = {
             let mut blocked = blocked;
             blocked.upsert(one())
         };
         assert!(error.is_err());
         assert!(path.with_file_name("reminders.json.broken").exists() || !path.exists());
+    }
+
+    /// 数据版本比程序新：能读能看，但保存必须被拒绝，并给出「先导出再升级」的提示。
+    #[test]
+    fn newer_version_is_read_only_but_still_visible() {
+        let path = temp_path("newer");
+        let mut store = Store::open(path.clone());
+        store.upsert(one()).unwrap();
+        let mut data = read_data(&path).unwrap();
+        data.version = VERSION + 1;
+        fs::write(&path, serde_json::to_vec_pretty(&data).unwrap()).unwrap();
+        // 主文件坏了才不会走备份分支，这里把 .bak 写坏避免它顶上来。
+        fs::write(backup_path(&path), b"broken").unwrap();
+
+        let mut opened = Store::open(path.clone());
+        assert_eq!(opened.reminders.len(), 1, "只读模式下仍要看得到数据");
+        assert!(opened.read_only());
+        match opened.block().map(|blocked| &blocked.kind) {
+            Some(BlockKind::NewerVersion { found, supported }) => {
+                assert_eq!(*found, VERSION + 1);
+                assert_eq!(*supported, VERSION);
+            }
+            other => panic!("expected newer-version block, got {other:?}"),
+        }
+        let message = opened.persist_block_reason().unwrap().to_string();
+        assert!(message.contains("只读"), "{message}");
+        assert!(message.contains("导出"), "要引导用户先备份：{message}");
+
+        // 任何写入都必须被拒绝，且文件不能被改掉。
+        let before = fs::read(&path).unwrap();
+        assert!(opened.upsert(one()).is_err());
+        assert!(opened.save().is_err());
+        assert_eq!(fs::read(&path).unwrap(), before, "只读模式不能改数据文件");
     }
 
     #[test]

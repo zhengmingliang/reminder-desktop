@@ -335,13 +335,24 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         audio_warned: Cell::new(false),
     });
 
-    if let Some(reason) = lock_store(&store)
-        .persist_block_reason()
-        .map(str::to_string)
+    // 只读模式：数据损坏或版本比程序新。能看、能导出，但保存会被拒绝。
     {
-        session.toast(&reason);
-        log.log("ERROR", &reason);
+        let guard = lock_store(&store);
+        if let Some(reason) = guard.persist_block_reason().map(str::to_string) {
+            ui.set_read_only(true);
+            ui.set_read_only_text(reason.clone().into());
+            log.log("ERROR", &reason);
+            session.toast(&reason);
+            // 损坏时直接把恢复引导摊开，用户不用先点「处理…」再找入口。
+            if matches!(
+                guard.block().map(|blocked| &blocked.kind),
+                Some(reminder_core::store::BlockKind::Corrupt)
+            ) {
+                ui.set_recovery_open(true);
+            }
+        }
     }
+    session.refresh_recovery();
 
     // 全局快捷键：仅 X11。抓不到（Wayland / 被占用）就降级，不影响其它功能。
     ui.set_hotkey_on(settings.hotkey_enabled);
@@ -774,6 +785,30 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
     ui.on_backup({
         let session = session.clone();
         move || session.backup()
+    });
+    ui.on_recovery_pick({
+        let session = session.clone();
+        move |index| {
+            if let Some(ui) = session.ui.upgrade() {
+                ui.set_recovery_picked(index);
+            }
+        }
+    });
+    ui.on_recovery_restore({
+        let session = session.clone();
+        move || session.restore_picked_backup()
+    });
+    ui.on_recovery_export({
+        let session = session.clone();
+        move || session.export_for_recovery()
+    });
+    ui.on_recovery_close({
+        let session = session.clone();
+        move || {
+            if let Some(ui) = session.ui.upgrade() {
+                ui.set_recovery_open(false);
+            }
+        }
     });
     ui.on_restore_backup({
         let session = session.clone();
@@ -2378,6 +2413,122 @@ impl Session {
                 self.toast(&format!("已备份到 {}", path.display()));
             }
             Err(error) => self.toast(&error),
+        }
+    }
+
+    /// 恢复引导里点了「恢复选中的备份」：用户显式许可，先解除只读再恢复。
+    fn restore_picked_backup(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let index = ui.get_recovery_picked();
+        if index < 0 {
+            self.toast("先在列表里选一份备份");
+            return;
+        }
+        let path = {
+            let backups = lock_store(&self.store).list_backups();
+            match backups.get(index as usize).cloned() {
+                Some(path) => path,
+                None => {
+                    self.toast("这份备份不在了，刷新一下再试");
+                    self.refresh_recovery();
+                    return;
+                }
+            }
+        };
+        let outcome = {
+            let mut store = lock_store(&self.store);
+            // 损坏或版本过新时 store 处于只读，这里由用户显式操作解锁一次。
+            store.leave_read_only();
+            let result = store.restore(&path);
+            if result.is_err() {
+                // 恢复失败就退回只读，别让界面出现「说不能写、其实能写」的错觉。
+                store.mark_read_only("恢复失败，数据仍处于只读模式，请检查备份文件");
+            }
+            result
+        };
+        match outcome {
+            Ok(count) => {
+                ui.set_read_only(false);
+                ui.set_read_only_text("".into());
+                ui.set_recovery_open(false);
+                runtime::poke(&self.wake);
+                self.log.log(
+                    "INFO",
+                    &format!("从恢复引导恢复 {count} 条提醒，来源 {}", path.display()),
+                );
+                self.show_blank();
+                self.refresh_list();
+                self.refresh_backups();
+                self.toast(&format!("已恢复 {count} 条提醒，恢复前的数据已另存为备份"));
+            }
+            Err(error) => {
+                self.log.log("ERROR", &format!("从备份恢复失败：{error}"));
+                self.toast(&error);
+            }
+        }
+    }
+
+    /// 恢复引导里点了「导出当前数据」：只读时唯一能主动做的保底动作。
+    fn export_for_recovery(&self) {
+        match lock_store(&self.store).export_snapshot(&self.data_dir) {
+            Ok(paths) => {
+                self.log.log(
+                    "INFO",
+                    &format!(
+                        "只读导出：{}",
+                        paths
+                            .iter()
+                            .map(|p| p.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join("、")
+                    ),
+                );
+                self.toast(&format!(
+                    "已导出到 {}",
+                    paths
+                        .first()
+                        .map(|path| path.display().to_string())
+                        .unwrap_or_default()
+                ));
+                if let Err(error) =
+                    crate::update::open_in_file_manager(&self.data_dir.join("export"))
+                {
+                    self.log.log("WARN", &format!("打开导出目录失败：{error}"));
+                }
+            }
+            Err(error) => self.toast(&error),
+        }
+    }
+
+    /// 恢复引导面板：备份列表 + 当前阻塞原因。只读模式下每次打开都刷新一次。
+    fn refresh_recovery(&self) {
+        let (names, title, message) = {
+            let guard = lock_store(&self.store);
+            let names: Vec<slint::SharedString> = guard
+                .list_backups()
+                .iter()
+                .map(|path| backup_label(path).into())
+                .collect();
+            let title = match guard.block().map(|blocked| &blocked.kind) {
+                Some(reminder_core::store::BlockKind::Corrupt) => "提醒数据损坏，先恢复一份备份",
+                Some(reminder_core::store::BlockKind::NewerVersion { .. }) => {
+                    "数据来自更新的版本，当前为只读"
+                }
+                None => "数据恢复",
+            };
+            let message = guard
+                .persist_block_reason()
+                .unwrap_or("数据目前可以正常读写，不需要恢复。")
+                .to_string();
+            (names, title, message)
+        };
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_recovery_names(ModelRc::new(VecModel::from(names)));
+            ui.set_recovery_title(title.into());
+            ui.set_recovery_message(message.into());
+            ui.set_recovery_picked(-1);
         }
     }
 

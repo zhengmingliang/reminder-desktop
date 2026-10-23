@@ -729,6 +729,19 @@ export component MainWindow inherits Window {
     // 0 浅色 / 1 跟随系统 / 2 深色；默认跟随系统。
     in-out property <int> theme-mode: 1;
     in-out property <[string]> backup-names: [];
+    // 数据进入只读模式（损坏或版本比程序新）时为 true：顶部显示横幅，保存类按钮禁用。
+    in-out property <bool> read-only: false;
+    in-out property <string> read-only-text: "";
+    // 恢复引导：列出可用备份（标签去掉序号前缀，复选框式单选）。
+    in-out property <bool> recovery-open: false;
+    in-out property <string> recovery-title: "";
+    in-out property <string> recovery-message: "";
+    in-out property <[string]> recovery-names: [];
+    in-out property <int> recovery-picked: -1;
+    callback recovery-pick(int);
+    callback recovery-restore();
+    callback recovery-export();
+    callback recovery-close();
     // 更新：当前版本、检查结果文案、是否已发现可下载的新版。
     in-out property <string> version-text: "";
     in-out property <string> update-text: "";
@@ -1545,6 +1558,35 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         horizontal-stretch: 1;
                         spacing: 0px;
+
+                        // 只读模式横幅：概览与编辑页共用，数据损坏或版本比程序新时一直挂着。
+                        if root.read-only : Rectangle {
+                            background: Theme.danger-bg;
+                            border-width: 1px;
+                            border-color: Theme.danger-line;
+                            height: self.preferred-height;
+                            HorizontalLayout {
+                                padding-left: 24px;
+                                padding-right: 24px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 10px;
+                                Text {
+                                    text: root.read-only-text;
+                                    font-size: 12px;
+                                    color: Theme.danger;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Btn {
+                                    btn-height: 26px;
+                                    pad-x: 10px;
+                                    label: "处理…";
+                                    clicked => { root.dialog = ""; root.recovery-open = true; }
+                                }
+                            }
+                        }
 
                         if root.main-view == "overview" : ScrollView {
                             vertical-stretch: 1;
@@ -3688,6 +3730,129 @@ export component MainWindow inherits Window {
                             }
                         }
                         }
+                }
+            }
+
+            // ── 恢复引导：数据损坏或版本过新时，先在这里挑一份备份 ──
+            if root.recovery-open : Rectangle {
+                width: 100%;
+                height: 100%;
+                background: Theme.scrim;
+                TouchArea { }
+                Rectangle {
+                    x: (parent.width - 520px) / 2;
+                    y: (parent.height - 420px) / 2;
+                    width: 520px;
+                    height: 420px;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: Theme.surface;
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 12px;
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Rectangle {
+                                width: 32px;
+                                height: 32px;
+                                border-radius: 16px;
+                                background: Theme.warn-bg;
+                                horizontal-stretch: 0;
+                                NamedIcon {
+                                    icon-name: "clock-warn";
+                                    s: 16px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                }
+                            }
+                            Text {
+                                text: root.recovery-title;
+                                font-size: 15px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        Text {
+                            text: root.recovery-message;
+                            font-size: 13px;
+                            color: Theme.text2;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "选一份备份恢复（恢复前会先备份当前数据）：";
+                            font-size: 12px;
+                            color: Theme.text3;
+                        }
+                        ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                spacing: 4px;
+                                for name[index] in root.recovery-names : Rectangle {
+                                    height: 32px;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: root.recovery-picked == index ? Theme.pri-line : transparent;
+                                    background: root.recovery-picked == index
+                                        ? Theme.pri-tint
+                                        : pick-area.has-hover ? Theme.hover : transparent;
+                                    Text {
+                                        x: 10px;
+                                        width: parent.width - 20px;
+                                        height: parent.height;
+                                        text: name;
+                                        font-size: 12px;
+                                        color: Theme.text2;
+                                        overflow: elide;
+                                        vertical-alignment: center;
+                                    }
+                                    pick-area := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.recovery-pick(index); }
+                                    }
+                                }
+                                if root.recovery-names.length == 0 : Text {
+                                    height: 60px;
+                                    text: "没有找到可用备份。可以点「导出当前数据」先留一份，再手动处理数据目录里的文件。";
+                                    font-size: 12px;
+                                    color: Theme.text3;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Btn {
+                                btn-height: 32px;
+                                pad-x: 12px;
+                                label: "导出当前数据";
+                                clicked => { root.recovery-export(); }
+                            }
+                            Btn {
+                                btn-height: 32px;
+                                pad-x: 12px;
+                                label: "打开数据目录";
+                                clicked => { root.open-data-dir(); }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            Btn {
+                                btn-height: 32px;
+                                pad-x: 16px;
+                                label: "关掉";
+                                clicked => { root.recovery-close(); }
+                            }
+                            Btn {
+                                btn-height: 32px;
+                                pad-x: 16px;
+                                primary: true;
+                                label: "恢复选中的备份";
+                                clicked => { root.recovery-restore(); }
+                            }
+                        }
+                    }
                 }
             }
 
