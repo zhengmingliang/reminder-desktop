@@ -13,9 +13,9 @@ use reminder_core::validate::{arm_snooze, clear_skip, skip_next_occurrence};
 use reminder_core::{
     check_sound_file, clamp_snooze_minutes, clamp_trash_keep_days, default_main, default_new,
     format_point, in_quiet_hours, inspect, load_settings, millis_to_local, parse_hotkey,
-    save_settings, settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, Priority,
-    Reminder, Report, Schedule, SortMode, Status, Store, ThemeMode, DEFAULT_SNOOZE_MINUTES,
-    DEFAULT_TRASH_KEEP_DAYS,
+    save_settings, settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, PopupScreen,
+    Priority, Reminder, Report, Schedule, SortMode, Status, Store, ThemeMode,
+    DEFAULT_SNOOZE_MINUTES, DEFAULT_TRASH_KEEP_DAYS,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
@@ -179,6 +179,10 @@ struct Session {
     tag_filter: RefCell<Option<String>>,
     /// 本次运行里已经因为「铃声连续失败」提示过一次，避免反复打扰。
     audio_warned: Cell<bool>,
+    /// 弹窗优先出现在哪块屏幕。
+    popup_screen: Cell<PopupScreen>,
+    /// 「记住上次」的锚点（上次弹窗屏幕的左上角坐标）。
+    popup_screen_anchor: Cell<Option<(i32, i32)>>,
 }
 
 /// 拿实例锁。after_update 时旧进程还在退出，锁可能要过一会儿才释放，先重试几轮。
@@ -267,6 +271,8 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
     ui.set_repeat_minutes(i32::try_from(settings.repeat_minutes).unwrap_or(5));
     ui.set_snooze_default_minutes(i32::try_from(settings.snooze_minutes).unwrap_or(10));
     ui.set_snooze_minutes_text(settings.snooze_minutes.to_string().into());
+    ui.set_popup_screen_mode(settings.popup_screen.as_index());
+    ui.set_popup_screen_hint(settings.popup_screen.hint().into());
     apply_theme(&ui, settings.theme);
 
     let rows = Rc::new(VecModel::<ReminderRow>::default());
@@ -333,6 +339,8 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         sort_mode: Cell::new(settings.sort_mode),
         tag_filter: RefCell::new(None),
         audio_warned: Cell::new(false),
+        popup_screen: Cell::new(settings.popup_screen),
+        popup_screen_anchor: Cell::new(settings.popup_screen_anchor),
     });
 
     // 只读模式：数据损坏或版本比程序新。能看、能导出，但保存会被拒绝。
@@ -698,6 +706,10 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
     ui.on_repeat_changed({
         let session = session.clone();
         move |minutes| session.set_repeat_minutes(minutes)
+    });
+    ui.on_popup_screen_changed({
+        let session = session.clone();
+        move |index| session.set_popup_screen(index)
     });
     ui.on_snooze_minutes_changed({
         let session = session.clone();
@@ -2416,6 +2428,68 @@ impl Session {
         }
     }
 
+    /// 记下这次弹窗落在哪块屏幕，供「记住上次」策略使用。
+    /// 只存左上角坐标：显示器编号在重启后会变，坐标比编号稳。
+    fn remember_popup_screen(&self, window: &slint::Window) {
+        if self.popup_screen.get() != PopupScreen::Remember {
+            return;
+        }
+        let anchor = with_winit(window, |winit_window| {
+            let pos = winit_window.outer_position().ok()?;
+            winit_window
+                .available_monitors()
+                .find(|monitor| {
+                    let origin = monitor.position();
+                    let size = monitor.size();
+                    pos.x >= origin.x
+                        && pos.x < origin.x + size.width as i32
+                        && pos.y >= origin.y
+                        && pos.y < origin.y + size.height as i32
+                })
+                .map(|monitor| {
+                    let origin = monitor.position();
+                    (origin.x, origin.y)
+                })
+        })
+        .flatten();
+        let Some(anchor) = anchor else {
+            return;
+        };
+        if self.popup_screen_anchor.get() == Some(anchor) {
+            return;
+        }
+        self.popup_screen_anchor.set(Some(anchor));
+        let path = settings_path(&self.data_dir);
+        let mut settings = load_settings(&path);
+        settings.popup_screen_anchor = Some(anchor);
+        if let Err(error) = save_settings(&path, &settings) {
+            self.log.log("WARN", &format!("记住弹窗屏幕失败：{error}"));
+        }
+    }
+
+    /// 设置面板里换弹窗屏幕策略。
+    fn set_popup_screen(&self, index: i32) {
+        let mode = PopupScreen::from_index(index);
+        self.popup_screen.set(mode);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_popup_screen_mode(mode.as_index());
+            ui.set_popup_screen_hint(mode.hint().into());
+        }
+        let path = settings_path(&self.data_dir);
+        let mut settings = load_settings(&path);
+        settings.popup_screen = mode;
+        if let Err(error) = save_settings(&path, &settings) {
+            self.log.log("ERROR", &format!("提醒设置保存失败：{error}"));
+            self.toast("提醒设置未能保存");
+            return;
+        }
+        self.toast(match mode {
+            PopupScreen::Cursor => "弹窗将出现在光标所在的屏幕",
+            PopupScreen::Primary => "弹窗固定在主屏",
+            PopupScreen::Remember => "弹窗沿用上一次的屏幕",
+        });
+    }
+
     /// 恢复引导里点了「恢复选中的备份」：用户显式许可，先解除只读再恢复。
     fn restore_picked_backup(&self) {
         let Some(ui) = self.ui.upgrade() else {
@@ -3480,7 +3554,19 @@ impl Session {
             self.log.log("ERROR", &format!("无法显示提醒弹窗：{error}"));
             return;
         }
-        place_window(popup.window(), index, 440, 540, true, true);
+        let screen_mode = self.popup_screen.get();
+        let remembered = self.popup_screen_anchor.get();
+        place_window(
+            popup.window(),
+            index,
+            440,
+            540,
+            true,
+            true,
+            screen_mode,
+            remembered,
+        );
+        self.remember_popup_screen(popup.window());
         pin_popup(popup.window());
         let weak = popup.as_weak();
         let mut timers = Vec::new();
@@ -3492,7 +3578,16 @@ impl Session {
                 Duration::from_millis(delay),
                 move || {
                     if let Some(popup) = weak.upgrade() {
-                        place_window(popup.window(), index, 440, 540, true, true);
+                        place_window(
+                            popup.window(),
+                            index,
+                            440,
+                            540,
+                            true,
+                            true,
+                            screen_mode,
+                            remembered,
+                        );
                         pin_popup(popup.window());
                     }
                 },
@@ -4656,6 +4751,7 @@ fn focus_window(window: &slint::Window) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_window(
     window: &slint::Window,
     stack: u32,
@@ -4663,6 +4759,8 @@ fn place_window(
     logical_h: u32,
     on_top: bool,
     prefer_cursor: bool,
+    screen_mode: PopupScreen,
+    remembered: Option<(i32, i32)>,
 ) {
     let _ = with_winit(window, |winit_window| {
         winit_window.set_window_level(if on_top {
@@ -4680,23 +4778,46 @@ fn place_window(
             .map(|monitor| (monitor.position(), monitor.size(), monitor.scale_factor()))
             .collect();
         let cursor = if prefer_cursor { cursor_point() } else { None };
-        let on_cursor = cursor.and_then(|(cursor_x, cursor_y)| {
-            monitors.iter().copied().find(|(origin, size, _)| {
-                cursor_x >= origin.x
-                    && cursor_x < origin.x + size.width as i32
-                    && cursor_y >= origin.y
-                    && cursor_y < origin.y + size.height as i32
+        let boxes: Vec<reminder_core::MonitorBox> = monitors
+            .iter()
+            .map(|(origin, size, _)| reminder_core::MonitorBox {
+                x: origin.x,
+                y: origin.y,
+                width: size.width,
+                height: size.height,
             })
+            .collect();
+        let primary_box = winit_window.primary_monitor().and_then(|monitor| {
+            let origin = monitor.position();
+            boxes
+                .iter()
+                .copied()
+                .find(|item| item.x == origin.x && item.y == origin.y)
         });
-        let (origin, size, scale) = if let Some(hit) = on_cursor {
-            hit
-        } else if let Some(monitor) = winit_window.primary_monitor() {
-            (monitor.position(), monitor.size(), monitor.scale_factor())
-        } else if let Some(monitor) = winit_window.current_monitor() {
-            (monitor.position(), monitor.size(), monitor.scale_factor())
-        } else if let Some(fallback) = monitors.first().copied() {
-            fallback
-        } else {
+        let cursor_box =
+            cursor.and_then(|point| boxes.iter().copied().find(|item| item.contains(point)));
+        let chosen = reminder_core::pick_monitor(
+            screen_mode,
+            &boxes,
+            primary_box.as_ref(),
+            cursor_box.as_ref(),
+            remembered,
+        );
+        let Some(chosen) = chosen else {
+            return;
+        };
+        // 策略选定之后，仍然按坐标回查 winit 的显示器信息拿到缩放比。
+        let Some((origin, size, scale)) = monitors
+            .iter()
+            .copied()
+            .find(|(origin, size, _)| {
+                origin.x == chosen.x
+                    && origin.y == chosen.y
+                    && size.width == chosen.width
+                    && size.height == chosen.height
+            })
+            .or_else(|| monitors.first().copied())
+        else {
             return;
         };
         let outer = winit_window.outer_size();
@@ -4747,7 +4868,17 @@ fn with_winit<T>(window: &slint::Window, f: impl FnOnce(&winit::window::Window) 
 }
 
 fn place_main(window: &slint::Window) {
-    place_window(window, 0, 1100, 740, false, false);
+    // 主窗口固定跟随主屏，与「弹窗屏幕」设置无关。
+    place_window(
+        window,
+        0,
+        1100,
+        740,
+        false,
+        false,
+        PopupScreen::Primary,
+        None,
+    );
 }
 
 /// X11 专用：把提醒弹窗钉在所有工作区的最上层，并主动要求激活。

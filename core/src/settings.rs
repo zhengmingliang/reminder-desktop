@@ -134,6 +134,46 @@ impl DndMode {
     }
 }
 
+/// 弹窗出现在哪块屏幕上。
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PopupScreen {
+    /// 光标所在屏幕（默认）。纯 Wayland 拿不到全局光标，会自动退回主屏。
+    #[default]
+    Cursor,
+    /// 系统主屏。
+    Primary,
+    /// 记住上一次弹窗所在的屏幕。
+    Remember,
+}
+
+impl PopupScreen {
+    pub fn as_index(self) -> i32 {
+        match self {
+            PopupScreen::Cursor => 0,
+            PopupScreen::Primary => 1,
+            PopupScreen::Remember => 2,
+        }
+    }
+
+    pub fn from_index(index: i32) -> PopupScreen {
+        match index {
+            1 => PopupScreen::Primary,
+            2 => PopupScreen::Remember,
+            _ => PopupScreen::Cursor,
+        }
+    }
+
+    /// 设置面板里的说明文字。
+    pub fn hint(self) -> &'static str {
+        match self {
+            PopupScreen::Cursor => "跟随光标：弹窗出现在鼠标所在的那块屏幕",
+            PopupScreen::Primary => "主屏：无论光标在哪都弹在主屏，适合固定工位",
+            PopupScreen::Remember => "记住上次：沿用上一次弹窗出现过的屏幕",
+        }
+    }
+}
+
 /// 列表排列方式：按状态分组（默认），或按下次触发时间分档（今天 / 明天 / 本周 / 更远）。
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -157,6 +197,55 @@ impl SortMode {
             1 => SortMode::Time,
             _ => SortMode::Status,
         }
+    }
+}
+
+/// 一块显示器的位置与尺寸（物理像素）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorBox {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl MonitorBox {
+    pub fn contains(&self, point: (i32, i32)) -> bool {
+        point.0 >= self.x
+            && point.0 < self.x + self.width as i32
+            && point.1 >= self.y
+            && point.1 < self.y + self.height as i32
+    }
+
+    pub fn anchor(&self) -> (i32, i32) {
+        (self.x, self.y)
+    }
+}
+
+/// 按策略挑一块屏幕。`primary` / `cursor_on` / `remembered` 都可能为 None
+/// （纯 Wayland 没有全局光标、系统没报主屏、第一次用「记住上次」），
+/// 逐个回退，最后兜底到列表里第一块。
+pub fn pick_monitor<'a>(
+    mode: PopupScreen,
+    monitors: &'a [MonitorBox],
+    primary: Option<&'a MonitorBox>,
+    cursor_on: Option<&'a MonitorBox>,
+    remembered: Option<(i32, i32)>,
+) -> Option<&'a MonitorBox> {
+    if monitors.is_empty() {
+        return None;
+    }
+    let first = || monitors.first();
+    match mode {
+        // 跟随光标：光标不在任何屏幕上（Wayland）就退回主屏。
+        PopupScreen::Cursor => cursor_on.or(primary).or_else(first),
+        PopupScreen::Primary => primary.or_else(first),
+        PopupScreen::Remember => remembered
+            .and_then(|anchor| monitors.iter().find(|monitor| monitor.anchor() == anchor))
+            // 上次那块屏幕不在了（拔掉外接屏），退回光标所在屏，再退回主屏。
+            .or(cursor_on)
+            .or(primary)
+            .or_else(first),
     }
 }
 
@@ -249,6 +338,13 @@ pub struct Settings {
     /// 弹窗里「自定义…」的默认稍后时长（分钟）。
     #[serde(default = "default_snooze_minutes")]
     pub snooze_minutes: u32,
+    /// 弹窗优先出现在哪块屏幕。
+    #[serde(default)]
+    pub popup_screen: PopupScreen,
+    /// 「记住上次」用的锚点：上次弹窗所在屏幕的左上角坐标（物理像素）。
+    /// 只存坐标不存索引，因为显示器顺序在重启后可能变化。
+    #[serde(default)]
+    pub popup_screen_anchor: Option<(i32, i32)>,
 }
 
 impl Default for Settings {
@@ -268,6 +364,8 @@ impl Default for Settings {
             trash_keep_days: DEFAULT_TRASH_KEEP_DAYS,
             sort_mode: SortMode::Status,
             snooze_minutes: DEFAULT_SNOOZE_MINUTES,
+            popup_screen: PopupScreen::default(),
+            popup_screen_anchor: None,
         }
     }
 }
@@ -346,6 +444,12 @@ mod tests {
             loaded.snooze_minutes, DEFAULT_SNOOZE_MINUTES,
             "老设置里没有默认稍后时长，应回到 10 分钟"
         );
+        assert_eq!(
+            loaded.popup_screen,
+            PopupScreen::Cursor,
+            "老设置里没有屏幕策略，应默认跟随光标"
+        );
+        assert_eq!(loaded.popup_screen_anchor, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -372,6 +476,8 @@ mod tests {
                 trash_keep_days: 7,
                 sort_mode: SortMode::Time,
                 snooze_minutes: 20,
+                popup_screen: PopupScreen::Remember,
+                popup_screen_anchor: Some((1920, 0)),
             },
         )
         .unwrap();
@@ -391,6 +497,8 @@ mod tests {
         assert_eq!(loaded.trash_keep_days, 7);
         assert_eq!(loaded.sort_mode, SortMode::Time);
         assert_eq!(loaded.snooze_minutes, 20, "默认稍后时长要如实存回来");
+        assert_eq!(loaded.popup_screen, PopupScreen::Remember);
+        assert_eq!(loaded.popup_screen_anchor, Some((1920, 0)));
         assert_eq!(
             clamp_snooze_minutes(0),
             SNOOZE_MINUTES_MIN,
@@ -419,6 +527,82 @@ mod tests {
             .with_ymd_and_hms(2026, 10, 19, hour, minute, 0)
             .single()
             .unwrap()
+    }
+
+    /// 三种屏幕策略的取舍，以及各种「拿不到」时的回退顺序。
+    #[test]
+    fn pick_monitor_honours_each_strategy_with_fallbacks() {
+        let primary = MonitorBox {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let second = MonitorBox {
+            x: 1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let monitors = vec![primary, second];
+
+        // 跟随光标：光标在副屏就选副屏。
+        assert_eq!(
+            pick_monitor(
+                PopupScreen::Cursor,
+                &monitors,
+                Some(&primary),
+                Some(&second),
+                None
+            ),
+            Some(&second)
+        );
+        // 跟随光标但拿不到光标（纯 Wayland）→ 主屏。
+        assert_eq!(
+            pick_monitor(PopupScreen::Cursor, &monitors, Some(&primary), None, None),
+            Some(&primary)
+        );
+
+        // 主屏：光标在副屏也不动。
+        assert_eq!(
+            pick_monitor(
+                PopupScreen::Primary,
+                &monitors,
+                Some(&primary),
+                Some(&second),
+                None
+            ),
+            Some(&primary)
+        );
+
+        // 记住上次：锚点命中副屏。
+        assert_eq!(
+            pick_monitor(
+                PopupScreen::Remember,
+                &monitors,
+                Some(&primary),
+                Some(&second),
+                Some((1920, 0))
+            ),
+            Some(&second)
+        );
+        // 记住上次但副屏被拔了 → 退回光标所在屏。
+        assert_eq!(
+            pick_monitor(
+                PopupScreen::Remember,
+                &monitors,
+                Some(&primary),
+                Some(&second),
+                Some((3840, 0))
+            ),
+            Some(&second)
+        );
+        // 什么都没有时兜底到第一块，绝不返回 None。
+        assert_eq!(
+            pick_monitor(PopupScreen::Remember, &monitors, None, None, None),
+            Some(&primary)
+        );
+        assert!(pick_monitor(PopupScreen::Cursor, &[], None, None, None).is_none());
     }
 
     #[test]

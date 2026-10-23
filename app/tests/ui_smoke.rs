@@ -144,6 +144,28 @@ fn action_fields_reach_form_and_popup() {
     assert!(popup.get_action_text().contains("daily.sh"));
 }
 
+/// 弹窗屏幕策略：设置面板的三个选项与说明文字都能写到界面上。
+#[test]
+fn popup_screen_strategy_reaches_settings_panel() {
+    let ui = main_window();
+    for (index, hint) in [
+        (0, "跟随光标：弹窗出现在鼠标所在的那块屏幕"),
+        (1, "主屏：无论光标在哪都弹在主屏，适合固定工位"),
+        (2, "记住上次：沿用上一次弹窗出现过的屏幕"),
+    ] {
+        ui.set_popup_screen_mode(index);
+        ui.set_popup_screen_hint(hint.into());
+        assert_eq!(ui.get_popup_screen_mode(), index);
+        assert_eq!(ui.get_popup_screen_hint().as_str(), hint);
+    }
+    // 越界的下标要回落到「跟随光标」，不能显示成第三个选项。
+    assert_eq!(
+        reminder_core::PopupScreen::from_index(9),
+        reminder_core::PopupScreen::Cursor
+    );
+    assert_eq!(reminder_core::PopupScreen::from_index(2).as_index(), 2);
+}
+
 /// 弹窗的重要度属性：紧急时标题标记与顶部色条一起切到 urgent。
 #[test]
 fn popup_accepts_priority_marking() {

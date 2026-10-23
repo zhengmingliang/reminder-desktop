@@ -753,6 +753,9 @@ export component MainWindow inherits Window {
     // 弹窗里「自定义稍后」的默认分钟数（settings.json 的 snooze_minutes）。
     in-out property <int> snooze-default-minutes: 10;
     in-out property <string> snooze-minutes-text: "10";
+    // 弹窗屏幕策略：0 跟随光标 / 1 主屏 / 2 记住上次。
+    in-out property <int> popup-screen-mode: 0;
+    in-out property <string> popup-screen-hint: "跟随光标：弹窗出现在鼠标所在的那块屏幕";
     // 全局快捷键开关与状态文案（仅 X11 会话能真正抓到键）。
     in-out property <bool> hotkey-on: true;
     in-out property <string> hotkey-status: "";
@@ -822,6 +825,7 @@ export component MainWindow inherits Window {
     callback theme-changed(int);
     callback repeat-changed(int);
     callback snooze-minutes-changed(string);
+    callback popup-screen-changed(int);
     callback hotkey-changed(bool);
     callback hotkey-main-edited(string);
     callback hotkey-new-edited(string);
@@ -3352,6 +3356,22 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Text { text: "弹窗里「自定义稍后」的初值，1-525600 分钟"; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
+                            Rectangle { height: 1px; background: Theme.line; }
+
+                            Text { text: "弹窗屏幕"; font-size: 14px; font-weight: 600; color: Theme.text; }
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 6px;
+                                background: Theme.seg;
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    SegBtn { label: "跟随光标"; active: root.popup-screen-mode == 0; clicked => { root.popup-screen-changed(0); } }
+                                    SegBtn { label: "主屏"; active: root.popup-screen-mode == 1; clicked => { root.popup-screen-changed(1); } }
+                                    SegBtn { label: "记住上次"; active: root.popup-screen-mode == 2; clicked => { root.popup-screen-changed(2); } }
+                                }
+                            }
+                            Text { text: root.popup-screen-hint; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
+                            Text { text: "纯 Wayland 会话拿不到全局光标位置，跟随光标会自动退回主屏"; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
                             Rectangle { height: 1px; background: Theme.line; }
 
                             HorizontalLayout {
