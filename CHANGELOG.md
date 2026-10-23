@@ -8,6 +8,7 @@
 ### 新增
 
 - **立即弹窗**：`reminder --popup --title … --body …`（或 `reminder popup …`）马上弹出与到点提醒相同的原生窗口，命令不等待关闭。界面已在运行时把请求交给它显示。`reminder --mcp` 用标准输入输出提供同名工具，供外部程序在任务完成时强提醒。说明见 `docs/instant-popup.md`。
+- **消息通知路由**：到期提醒和立即弹窗会调用本机的 `alianga-notify`（可用 `ALIANGA_NOTIFY_BIN` 指定），把同一条通知扇出到消息通知模块已启用的渠道，并带上桌面通知和系统通知。模块不在或发送失败时，仍走原来的系统通知兜底。`REMINDER_NOTIFY_BRIDGE=0` 关闭路由。
 
 ## v1.1.0
 

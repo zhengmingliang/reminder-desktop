@@ -3565,23 +3565,26 @@ impl Session {
         }
     }
 
-    /// Wayland 会话下，在弹窗之外补发一条系统通知作为兜底，避免弹窗被合成器忽略或吞掉。
+    /// 到期提醒交给消息通知模块扇出；没有模块时仍发一条系统通知兜底。
     fn send_fallback_notification(&self, notice: &Notice) {
-        if !crate::notify::enabled() {
-            return;
-        }
         let body = if notice.body.trim().is_empty() {
             notice.when_text.clone()
         } else {
             notice.body.clone()
         };
-        match crate::notify::send(&notice.title, &body) {
-            Ok(()) => self
-                .log
-                .log("INFO", &format!("已发送系统通知兜底 id={}", notice.id)),
+        match crate::notify::dispatch(&notice.title, &body) {
+            Ok(crate::notify::Dispatch::Routed) => self.log.log(
+                "INFO",
+                &format!("已路由到消息通知模块 id={}", notice.id),
+            ),
+            Ok(crate::notify::Dispatch::Local) => self.log.log(
+                "INFO",
+                &format!("已发送系统通知兜底 id={}", notice.id),
+            ),
+            Ok(crate::notify::Dispatch::Skipped) => {}
             Err(error) => self
                 .log
-                .log("WARN", &format!("系统通知兜底未送达：{error}")),
+                .log("WARN", &format!("通知未送达：{error}")),
         }
     }
 
@@ -5827,9 +5830,6 @@ fn apply_instant_theme(popup: &PopupWindow, mode: ThemeMode) {
 }
 
 fn notify_instant(title: &str, body: &str, when_text: &str) {
-    if !crate::notify::enabled() {
-        return;
-    }
     let title = title.to_string();
     let body = if body.trim().is_empty() {
         when_text.to_string()
@@ -5839,7 +5839,9 @@ fn notify_instant(title: &str, body: &str, when_text: &str) {
     let _ = thread::Builder::new()
         .name("popup-notify".into())
         .spawn(move || {
-            let _ = crate::notify::send(&title, &body);
+            if let Err(error) = crate::notify::dispatch(&title, &body) {
+                eprintln!("通知未送达：{error}");
+            }
         });
 }
 

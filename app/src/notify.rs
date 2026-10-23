@@ -1,9 +1,28 @@
-//! Wayland 会话下的兜底提醒：在弹窗之外再发一条系统通知。
-//! 纯 Wayland 拿不到全局光标坐标，弹窗的定位与置顶也不一定被合成器尊重，
-//! 因此到期提醒在 Wayland 下额外发一条系统通知，确保用户一定看得到。
-//! X11 / Windows / macOS 上弹窗行为可靠，默认不发；可用环境变量强制开启便于排查。
+//! 提醒产生的通知。
+//!
+//! 找得到消息通知模块（`alianga-notify`）时，把标题和正文交给它，
+//! 由它扇出到已保存的渠道，并带上桌面通知和系统通知。
+//! 模块没装、或明确失败时，仍按原来的系统通知兜底：
+//! Linux 的 `notify-send`、Windows Toast、macOS 通知中心。
+//! 纯 Wayland 拿不到可靠的弹窗置顶，所以没有模块时也会发这条兜底；
+//! X11 默认只弹窗，可用 `REMINDER_SYSTEM_NOTIFY=1` 强制兜底。
 
-use std::process::Command;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// 通知交给了谁。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    /// 已交给消息通知模块，由它扇出。调用方不要再发系统通知。
+    Routed,
+    /// 本进程直接发了系统通知。
+    Local,
+    /// 当前会话不需要系统通知，也没有消息通知模块。
+    Skipped,
+}
 
 /// 是否需要发送系统通知兜底。
 ///
@@ -21,6 +40,151 @@ pub fn enabled() -> bool {
     }
     // 排查用：任意会话下强制开启。
     std::env::var("REMINDER_SYSTEM_NOTIFY").is_ok_and(|value| value == "1" || value == "always")
+}
+
+/// 把一条提醒送出去。装了消息通知模块就路由过去；否则走本机系统通知。
+pub fn dispatch(title: &str, body: &str) -> Result<Dispatch, String> {
+    if let Some(bin) = bridge_program() {
+        let title = title.to_string();
+        let body = body.to_string();
+        thread::Builder::new()
+            .name("notify-bridge".into())
+            .spawn(move || {
+                if !forward(&bin, &title, &body) && enabled() {
+                    if let Err(error) = send(&title, &body) {
+                        eprintln!("系统通知未送达：{error}");
+                    }
+                }
+            })
+            .map_err(|error| format!("无法把通知交给消息通知模块：{error}"))?;
+        return Ok(Dispatch::Routed);
+    }
+    if !enabled() {
+        return Ok(Dispatch::Skipped);
+    }
+    send(title, body)?;
+    Ok(Dispatch::Local)
+}
+
+/// 消息通知模块的可执行文件。`REMINDER_NOTIFY_BRIDGE=0` 时关闭路由。
+pub fn bridge_program() -> Option<PathBuf> {
+    if std::env::var("REMINDER_NOTIFY_BRIDGE")
+        .is_ok_and(|value| value == "0" || value == "off")
+    {
+        return None;
+    }
+    if let Some(configured) = std::env::var_os("ALIANGA_NOTIFY_BIN") {
+        let path = PathBuf::from(&configured);
+        if path.is_file() {
+            return Some(path);
+        }
+        eprintln!(
+            "ALIANGA_NOTIFY_BIN 指向的文件不存在：{}",
+            path.display()
+        );
+        return None;
+    }
+    if let Some(path) = home_bin() {
+        return Some(path);
+    }
+    let system = PathBuf::from("/usr/local/bin/alianga-notify");
+    if system.is_file() {
+        return Some(system);
+    }
+    search_path()
+}
+
+/// `alianga-notify send` 的参数。标题和正文单独成参，不经过 shell。
+pub fn bridge_arguments(title: &str, body: &str) -> Vec<String> {
+    vec![
+        "send".into(),
+        "--title".into(),
+        clip(title, 200),
+        "--content".into(),
+        clip(body, 3500),
+        "--all".into(),
+        "--local".into(),
+        "--source".into(),
+        "reminder-desktop".into(),
+        "--json".into(),
+    ]
+}
+
+fn forward(bin: &Path, title: &str, body: &str) -> bool {
+    let mut child = match Command::new(bin)
+        .args(bridge_arguments(title, body))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            eprintln!("无法启动消息通知模块：{error}");
+            return false;
+        }
+    };
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < Duration::from_secs(20) => {
+                thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                eprintln!("消息通知模块 20 秒内没有返回");
+                return false;
+            }
+            Err(error) => {
+                eprintln!("等待消息通知模块失败：{error}");
+                return false;
+            }
+        }
+    };
+    match status.code() {
+        Some(0) | Some(3) => true,
+        other => {
+            let mut stderr = String::new();
+            if let Some(mut pipe) = child.stderr.take() {
+                let _ = Read::read_to_string(&mut pipe, &mut stderr);
+            }
+            eprintln!(
+                "消息通知模块退出码 {other:?}：{}",
+                stderr.trim()
+            );
+            false
+        }
+    }
+}
+
+fn home_bin() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    let candidate = PathBuf::from(home).join(".local/bin/alianga-notify");
+    candidate.is_file().then_some(candidate)
+}
+
+fn search_path() -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(if cfg!(windows) {
+            "alianga-notify.cmd"
+        } else {
+            "alianga-notify"
+        });
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn clip(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_string();
+    }
+    text.chars().take(limit).collect()
 }
 
 /// 发送一条系统通知。失败返回错误说明，由调用方记日志，不影响弹窗本身。
@@ -133,10 +297,14 @@ fn send_linux(title: &str, body: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// 这几个测试会改进程环境变量，必须串行。
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn override_env_forces_notifications_on() {
-        // 该环境变量仅此处使用，测前清空、测后还原，避免影响其它测试。
+        let _guard = ENV_LOCK.lock().unwrap();
         let saved = std::env::var("REMINDER_SYSTEM_NOTIFY").ok();
         std::env::set_var("REMINDER_SYSTEM_NOTIFY", "1");
         assert!(enabled());
@@ -148,6 +316,61 @@ mod tests {
         match saved {
             Some(value) => std::env::set_var("REMINDER_SYSTEM_NOTIFY", value),
             None => std::env::remove_var("REMINDER_SYSTEM_NOTIFY"),
+        }
+    }
+
+    #[test]
+    fn bridge_arguments_route_every_channel() {
+        let args = bridge_arguments("开会", "十分钟后");
+        assert_eq!(args[0], "send");
+        assert_eq!(args[1], "--title");
+        assert_eq!(args[2], "开会");
+        assert!(args.iter().any(|arg| arg == "--all"));
+        assert!(args.iter().any(|arg| arg == "--local"));
+        assert!(args.windows(2).any(|pair| pair[0] == "--source" && pair[1] == "reminder-desktop"));
+    }
+
+    #[test]
+    fn bridge_off_ignores_configured_binary() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved_bridge = std::env::var("REMINDER_NOTIFY_BRIDGE").ok();
+        let saved_bin = std::env::var("ALIANGA_NOTIFY_BIN").ok();
+        std::env::set_var("REMINDER_NOTIFY_BRIDGE", "0");
+        std::env::set_var("ALIANGA_NOTIFY_BIN", "/tmp/alianga-notify-not-used");
+        assert!(bridge_program().is_none());
+        restore("REMINDER_NOTIFY_BRIDGE", saved_bridge);
+        restore("ALIANGA_NOTIFY_BIN", saved_bin);
+    }
+
+    #[test]
+    fn bridge_uses_existing_binary() {
+        let _guard = ENV_LOCK.lock().unwrap();
+        let saved_bridge = std::env::var("REMINDER_NOTIFY_BRIDGE").ok();
+        let saved_bin = std::env::var("ALIANGA_NOTIFY_BIN").ok();
+        let path = std::env::temp_dir().join(format!(
+            "alianga-notify-test-{}",
+            std::process::id()
+        ));
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&path, permissions).unwrap();
+        }
+        std::env::remove_var("REMINDER_NOTIFY_BRIDGE");
+        std::env::set_var("ALIANGA_NOTIFY_BIN", &path);
+        assert_eq!(bridge_program().unwrap(), path);
+        let _ = std::fs::remove_file(&path);
+        restore("REMINDER_NOTIFY_BRIDGE", saved_bridge);
+        restore("ALIANGA_NOTIFY_BIN", saved_bin);
+    }
+
+    fn restore(key: &str, saved: Option<String>) {
+        match saved {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
         }
     }
 }

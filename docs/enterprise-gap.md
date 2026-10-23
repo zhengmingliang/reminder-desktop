@@ -36,6 +36,7 @@
 | 勿扰两种模式：静音弹窗 / 只记录 + 事后补看 | `DndMode`、`schedule::recent_records` |
 | 未处理时按间隔再响一次 | `Settings::repeat_minutes` |
 | 纯 Wayland 的系统通知兜底 | `app/src/notify.rs` |
+| 到期通知路由到消息通知模块（`alianga-notify`） | `app/src/notify.rs` 的 `dispatch` |
 | X11 弹窗跨工作区置顶并主动激活 | `glue::pin_popup` |
 
 ### 稳定性与数据
