@@ -29,7 +29,21 @@ use crate::xembed_tray::{self, TrayCommand};
 slint::include_modules!();
 
 thread_local! {
+    /// 「下一个创建出来的窗口是托盘菜单，要按弹出式无框窗口建」。
+    ///
+    /// 这个标记必须在建完菜单后立刻确认被消费：如果菜单窗口创建失败（比如显示器
+    /// 已断开、窗口管理器拒绝），标记会残留，下一个被创建的窗口就会莫名其妙变成
+    /// 无边框的小弹窗——在 Mint/Cinnamon 上表现为一个极小窗口，关掉它还会连带退出。
     static TRAY_POPUP: Cell<bool> = const { Cell::new(false) };
+}
+
+thread_local! {
+    /// 下一个提醒弹窗的初始位置（物理像素）。
+    ///
+    /// 弹窗默认会先在 (0,0) 露出第一帧，再被挪到目标位置，用户看到的就是
+    /// 「左上角闪一下再跳过来」。这里在窗口**创建时**就把位置和「先别显示」一起交给 winit，
+    /// 窗口一出生就在正确的地方，第一帧不会出现在别处。
+    static PENDING_POPUP_POS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
 }
 
 enum Nav {
@@ -108,6 +122,8 @@ struct Session {
     /// StatusNotifier 注册失败后已重试的次数。
     tray_retries: Cell<u32>,
     menu: RefCell<Option<TrayMenu>>,
+    /// 托盘菜单的「点外面就关」监听器；Wayland 上拿不到，保持 None。
+    menu_watch: RefCell<Option<crate::menu_watch::OutsideClickWatch>>,
     store: Arc<Mutex<Store>>,
     rows: Rc<VecModel<ReminderRow>>,
     dirs: Rc<VecModel<DirEntry>>,
@@ -179,6 +195,9 @@ struct Session {
     tag_filter: RefCell<Option<String>>,
     /// 本次运行里已经因为「铃声连续失败」提示过一次，避免反复打扰。
     audio_warned: Cell<bool>,
+    /// 后台启动但因为当时没有托盘/快捷键而临时显示了主窗口；
+    /// 托盘后来注册成功时，把窗口收回后台。
+    hidden_pending_tray: Cell<bool>,
     /// 弹窗优先出现在哪块屏幕。
     popup_screen: Cell<PopupScreen>,
     /// 「记住上次」的锚点（上次弹窗屏幕的左上角坐标）。
@@ -203,11 +222,18 @@ fn claim_instance(dir: &Path, after_update: bool) -> Result<Launch, String> {
 
 /// after_update：这次是被替换前的旧进程拉起来的。旧进程此刻还没退出、还占着实例锁，
 /// 所以要多等一会儿再判断「是不是已经有实例在跑」，否则新进程会把自己当成第二个实例退出。
-pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
+pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> {
     let data_dir = reminder_core::default_data_dir();
     fs::create_dir_all(&data_dir).map_err(|error| format!("无法创建数据目录：{error}"))?;
     let log = Arc::new(Logger::open(data_dir.join("app.log")));
-    log.log("INFO", "启动");
+    log.log(
+        "INFO",
+        if hidden {
+            "启动（后台）"
+        } else {
+            "启动"
+        },
+    );
 
     let lock = match claim_instance(&data_dir, after_update)? {
         Launch::Secondary => {
@@ -291,6 +317,7 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         session_kind: Cell::new(session_kind),
         tray_retries: Cell::new(0),
         menu: RefCell::new(None),
+        menu_watch: RefCell::new(None),
         store: store.clone(),
         rows,
         dirs,
@@ -339,6 +366,7 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         sort_mode: Cell::new(settings.sort_mode),
         tag_filter: RefCell::new(None),
         audio_warned: Cell::new(false),
+        hidden_pending_tray: Cell::new(false),
         popup_screen: Cell::new(settings.popup_screen),
         popup_screen_anchor: Cell::new(settings.popup_screen_anchor),
     });
@@ -446,6 +474,8 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         Duration::from_millis(200),
         move || {
             ticks = ticks.wrapping_add(1);
+            // 托盘菜单要能「点外面就关」：这个检查得够快，否则手感发木。
+            timed.poll_tray_menu_outside();
             // 音频设备可能在任何时刻恢复，提示也随时可能该出现，所以每秒看一眼。
             timed.poll_audio_health();
             if ticks.is_multiple_of(5) {
@@ -481,9 +511,35 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         },
     );
 
-    ui.show()
-        .map_err(|error| format!("无法显示主窗口：{error}"))?;
-    place_main(ui.window());
+    // 后台启动还要有个前提：确实存在能唤回窗口的入口（托盘图标，或 X11 下可用的
+    // 全局快捷键）。两者都没有时隐藏窗口等于把自己关进盲区——用户既看不到窗口，
+    // 也没有任何办法叫出来，只能去杀进程。这种情况下宁可显示窗口。
+    // 注意不能写成「没走 XEmbed 就当有托盘」：StatusNotifier 注册是延后的，
+    // 会话里可能根本没有宿主（裸 wlroots、没装扩展的 GNOME）。这里只认已经到手的
+    // XEmbed 图标；StatusNotifier 的情况交给后面「托盘重试成功时自动把窗口收回去」。
+    let has_tray = tray_kind == TrayKind::XEmbed;
+    let has_hotkey = cfg!(target_os = "linux") && settings.hotkey_enabled;
+    if hidden && !has_tray && !has_hotkey {
+        log.log(
+            "WARN",
+            "后台启动时没有托盘也没有快捷键，改为显示主窗口，避免无法唤回",
+        );
+        // 记下这笔：托盘晚一点注册成功时再把窗口收回后台，
+        // 不然「开机自启」就变成了「开机弹窗」。
+        session.hidden_pending_tray.set(true);
+    }
+    if hidden && (has_tray || has_hotkey) {
+        // 后台启动（开机自启）：只留托盘和调度，不弹主窗口。
+        //
+        // 之前这里无条件 show()，登录时就必然闪出主窗口；若某个窗口又被合成器
+        // 缩成小尺寸，看起来就像「后台运行却冒出一个小弹窗」，而关掉它还会连带
+        // 退出进程。这里从源头不显示主窗口。
+        log.log("INFO", "后台启动：主窗口保持隐藏");
+    } else {
+        ui.show()
+            .map_err(|error| format!("无法显示主窗口：{error}"))?;
+        place_main(ui.window());
+    }
     runtime::spawn_scheduler(store, session.wake.clone(), notice_tx, log.clone());
 
     let smoke_timer = slint::Timer::default();
@@ -497,16 +553,19 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         );
     }
     let center_timer = slint::Timer::default();
-    let center_ui = ui.as_weak();
-    center_timer.start(
-        slint::TimerMode::SingleShot,
-        Duration::from_millis(160),
-        move || {
-            if let Some(ui) = center_ui.upgrade() {
-                place_main(ui.window());
-            }
-        },
-    );
+    if !hidden {
+        // 后台启动时窗口本来就没显示，不需要也没理由再摆一次位置。
+        let center_ui = ui.as_weak();
+        center_timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(160),
+            move || {
+                if let Some(ui) = center_ui.upgrade() {
+                    place_main(ui.window());
+                }
+            },
+        );
+    }
 
     // 跟随系统时定期重探系统深浅色，切换系统主题后自动跟上。
     let theme_timer = slint::Timer::default();
@@ -3525,9 +3584,35 @@ impl Session {
     }
 
     fn open_popup(self: &Rc<Self>, notice: Notice) {
+        // 弹窗尺寸（逻辑像素）：popup.slint 里的窗口宽高，稍后次数用完时会矮一截。
+        let (logical_w, logical_h) = if notice.snooze_left == Some(0) {
+            (440u32, 400u32)
+        } else {
+            (440u32, 584u32)
+        };
+        let screen_mode = self.popup_screen.get();
+        let remembered = self.popup_screen_anchor.get();
+        let index = self.popups.borrow().len() as u32;
+        // 先用主窗口当参照算落点：此时弹窗还没建，只能在它出现之前把位置备好，
+        // 否则它会先在 (0,0) 露一帧再被挪走。
+        let prepared = self.ui.upgrade().and_then(|ui| {
+            compute_popup_placement(
+                ui.window(),
+                index,
+                logical_w,
+                logical_h,
+                true,
+                screen_mode,
+                remembered,
+            )
+        });
+        if let Some((x, y, _, _, _)) = prepared {
+            PENDING_POPUP_POS.with(|slot| slot.set(Some((x, y))));
+        }
         let popup = match PopupWindow::new() {
             Ok(popup) => popup,
             Err(error) => {
+                PENDING_POPUP_POS.with(|slot| slot.set(None));
                 self.log.log("ERROR", &format!("无法创建提醒弹窗：{error}"));
                 return;
             }
@@ -3678,21 +3763,26 @@ impl Session {
         let target = notice.id.clone();
         popup.on_open_main(move || session.open_reminder(&target));
 
+        // 窗口是带着正确位置、以隐藏状态建出来的（见 tray_popup_attributes）。
+        // 这里直接显示：隐藏窗口的尺寸还没经过布局，先算位置会算到默认尺寸上，
+        // 显示后又要挪一次，于是用户看到「跳一下」。
         if let Err(error) = popup.show() {
             self.log.log("ERROR", &format!("无法显示提醒弹窗：{error}"));
             return;
         }
-        let screen_mode = self.popup_screen.get();
-        let remembered = self.popup_screen_anchor.get();
+        // 显示之后再对齐一次：此时尺寸是真的，个别窗口管理器改过的位置也一并纠回来。
+        // 这一下几乎不可见——窗口已经在目标位置附近，只是把误差收干净。
         place_window(
             popup.window(),
-            index,
-            440,
-            540,
-            true,
-            true,
-            screen_mode,
-            remembered,
+            Placement {
+                stack: index,
+                logical_w,
+                logical_h,
+                on_top: true,
+                prefer_cursor: true,
+                screen_mode,
+                remembered,
+            },
         );
         self.remember_popup_screen(popup.window());
         pin_popup(popup.window());
@@ -3708,13 +3798,17 @@ impl Session {
                     if let Some(popup) = weak.upgrade() {
                         place_window(
                             popup.window(),
-                            index,
-                            440,
-                            540,
-                            true,
-                            true,
-                            screen_mode,
-                            remembered,
+                            Placement {
+                                stack: index,
+                                // 用真实高度，别写死旧设计稿的 540：
+                                // 高度变了会让垂直居中的结果偏一截。
+                                logical_w,
+                                logical_h,
+                                on_top: true,
+                                prefer_cursor: true,
+                                screen_mode,
+                                remembered,
+                            },
                         );
                         pin_popup(popup.window());
                     }
@@ -3968,6 +4062,19 @@ impl Session {
     /// Linux：ksni 的注册是延后的，要等事件循环转起来才发生，所以建完先放着，
     /// 稍后再回查会话总线确认图标有没有真的挂上去。
     #[cfg(target_os = "linux")]
+    /// 托盘起来了、而这次是后台启动（曾因为没有托盘临时显示过窗口）：
+    /// 把主窗口藏回托盘，回到用户期望的「登录后只在托盘里待着」。
+    fn settle_hidden_after_tray(&self) {
+        if !self.hidden_pending_tray.get() {
+            return;
+        }
+        self.hidden_pending_tray.set(false);
+        if let Some(ui) = self.ui.upgrade() {
+            let _ = ui.hide();
+        }
+        self.log.log("INFO", "托盘已就绪，主窗口收回到后台");
+    }
+
     fn confirm_tray_registration(self: &Rc<Self>) {
         let session = self.clone();
         slint::Timer::single_shot(Duration::from_millis(800), move || {
@@ -3985,6 +4092,7 @@ impl Session {
         self.log.log("INFO", "已注册系统托盘图标");
         self.update_tip();
         self.refresh_tray_status();
+        self.settle_hidden_after_tray();
     }
 
     /// 回查总线：本进程的 StatusNotifierItem 名字还活着，说明宿主收下了图标；
@@ -3998,6 +4106,7 @@ impl Session {
         if crate::sni::registered() {
             self.tray_kind.set(TrayKind::StatusNotifier);
             self.log.log("INFO", "已注册 StatusNotifier 托盘图标");
+            self.settle_hidden_after_tray();
             self.update_tip();
         } else {
             *self.tray.borrow_mut() = None;
@@ -4331,13 +4440,14 @@ impl Session {
         let menu = match TrayMenu::new() {
             Ok(menu) => menu,
             Err(error) => {
-                TRAY_POPUP.with(|flag| flag.set(false));
+                clear_stray_popup_flag("创建失败");
                 self.log.log("ERROR", &format!("无法打开托盘菜单：{error}"));
                 self.show_main();
                 return;
             }
         };
-        TRAY_POPUP.with(|flag| flag.set(false));
+        // 正常路径下 hook 已经消费了标记；这里再确认一次，杜绝残留。
+        clear_stray_popup_flag("创建成功");
         menu.set_ui_font(ui_font().into());
         let (status, next) = self.tray_status();
         menu.set_status_text(status.into());
@@ -4414,11 +4524,44 @@ impl Session {
             }
         });
         *self.menu.borrow_mut() = Some(menu);
+        // 菜单是 override-redirect 弹窗，收不到「点外面」的事件，只能自己抓指针。
+        *self.menu_watch.borrow_mut() = crate::menu_watch::watch(crate::menu_watch::MenuRect {
+            x,
+            y,
+            width: menu_w,
+            height: menu_h,
+        });
     }
 
     fn close_tray_menu(&self) {
+        // 先收监听器：它会释放指针抓取，避免菜单关掉之后还占着鼠标。
+        if let Some(watch) = self.menu_watch.borrow_mut().take() {
+            watch.stop();
+        }
         if let Some(menu) = self.menu.borrow_mut().take() {
             let _ = menu.hide();
+        }
+    }
+
+    /// 轮询菜单外的点击。抓取失败（Wayland）时退回「主窗口不是活动窗口就关」。
+    fn poll_tray_menu_outside(&self) {
+        if self.menu.borrow().is_none() {
+            return;
+        }
+        let outside = self
+            .menu_watch
+            .borrow()
+            .as_ref()
+            .map(|watch| watch.take_outside_click())
+            .unwrap_or(false);
+        if outside {
+            self.close_tray_menu();
+            return;
+        }
+        // 软路径：没有抓取能力时，用「主窗口失去焦点」当作外部点击的近似信号。
+        // 只在菜单确实没有指针抓取（Wayland）时才启用，避免和精确路径重复关闭。
+        if self.menu_watch.borrow().is_none() && !main_window_focused(self) {
+            self.close_tray_menu();
         }
     }
 
@@ -4483,6 +4626,15 @@ impl Session {
         }
         self.log.log("INFO", message);
     }
+}
+
+/// 主窗口当前是不是活动窗口。托盘菜单拿不到指针抓取时，用它近似判断「点到了别处」。
+fn main_window_focused(session: &Session) -> bool {
+    session
+        .ui
+        .upgrade()
+        .and_then(|ui| with_winit(ui.window(), |window| window.has_focus()))
+        .unwrap_or(false)
 }
 
 fn dismiss_popup(popups: &Rc<RefCell<Vec<PopupSlot>>>, id: u64, hide: bool) {
@@ -4880,25 +5032,20 @@ fn focus_window(window: &slint::Window) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn place_window(
+/// 算出一块屏幕上的落点与缩放比，供「创建前定位」和「显示后校正」共用。
+///
+/// `logical_w/h` 是 Slint 里的逻辑尺寸；窗口已经建好时用它的实际外框，
+/// 还没建好（创建前定位）时按逻辑尺寸 × 缩放比估一个，足够把第一帧摆正。
+fn compute_popup_placement(
     window: &slint::Window,
     stack: u32,
     logical_w: u32,
     logical_h: u32,
-    on_top: bool,
     prefer_cursor: bool,
     screen_mode: PopupScreen,
     remembered: Option<(i32, i32)>,
-) {
-    let _ = with_winit(window, |winit_window| {
-        winit_window.set_window_level(if on_top {
-            winit::window::WindowLevel::AlwaysOnTop
-        } else {
-            winit::window::WindowLevel::Normal
-        });
-        if on_top {
-            winit_window.request_user_attention(Some(winit::window::UserAttentionType::Critical));
-        }
+) -> Option<(i32, i32, u32, u32, f64)> {
+    with_winit(window, |winit_window| {
         // 提醒弹窗优先放到光标所在的显示器；Wayland 没有全局光标坐标（cursor_point 返回 None），
         // 主窗口本身则固定跟随系统主屏，不受光标移动影响。
         let monitors: Vec<_> = winit_window
@@ -4924,30 +5071,42 @@ fn place_window(
         });
         let cursor_box =
             cursor.and_then(|point| boxes.iter().copied().find(|item| item.contains(point)));
+        // 有些会话（裸 X、部分合成器）winit 报不出任何显示器，这时整块信息都是空的，
+        // 窗口就会留在 (0,0)。X11 下直接问 X 服务器要一份兜底数据。
+        let fallback_boxes;
+        let boxes = if boxes.is_empty() {
+            fallback_boxes = x11_screen_boxes();
+            if fallback_boxes.is_empty() {
+                return None;
+            }
+            fallback_boxes.as_slice()
+        } else {
+            boxes.as_slice()
+        };
+        let primary_box = primary_box.or_else(|| boxes.first().copied());
+        let cursor_box = cursor
+            .and_then(|point| boxes.iter().copied().find(|item| item.contains(point)))
+            .or(cursor_box);
         let chosen = reminder_core::pick_monitor(
             screen_mode,
-            &boxes,
+            boxes,
             primary_box.as_ref(),
             cursor_box.as_ref(),
             remembered,
-        );
-        let Some(chosen) = chosen else {
-            return;
-        };
-        // 策略选定之后，仍然按坐标回查 winit 的显示器信息拿到缩放比。
-        let Some((origin, size, scale)) = monitors
+        )?;
+        // 缩放比取命中那块屏的；winit 一个都没报时按 1.0（X11 兜底数据本身就是物理像素）。
+        let scale = monitors
             .iter()
-            .copied()
             .find(|(origin, size, _)| {
                 origin.x == chosen.x
                     && origin.y == chosen.y
                     && size.width == chosen.width
                     && size.height == chosen.height
             })
-            .or_else(|| monitors.first().copied())
-        else {
-            return;
-        };
+            .map(|(_, _, scale)| *scale)
+            .unwrap_or(1.0);
+        let origin = (chosen.x, chosen.y);
+        let size = (chosen.width, chosen.height);
         let outer = winit_window.outer_size();
         let (win_w, win_h) = if outer.width > 80 && outer.height > 80 {
             (outer.width, outer.height)
@@ -4958,16 +5117,104 @@ fn place_window(
             )
         };
         let (x, y) = reminder_core::center_on_monitor(
-            origin.x,
-            origin.y,
-            size.width,
-            size.height,
-            win_w,
-            win_h,
-            stack,
+            origin.0, origin.1, size.0, size.1, win_w, win_h, stack,
         );
-        winit_window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        Some((x, y, size.0, size.1, scale))
+    })
+    .flatten()
+}
+
+/// 一次摆位的全部参数。参数多，收成结构体比一串 bool 更好读，也避免传错顺序。
+#[derive(Clone, Copy)]
+struct Placement {
+    stack: u32,
+    logical_w: u32,
+    logical_h: u32,
+    on_top: bool,
+    prefer_cursor: bool,
+    screen_mode: PopupScreen,
+    remembered: Option<(i32, i32)>,
+}
+
+fn place_window(window: &slint::Window, placement: Placement) {
+    let Placement {
+        stack,
+        logical_w,
+        logical_h,
+        on_top,
+        prefer_cursor,
+        screen_mode,
+        remembered,
+    } = placement;
+    let _ = with_winit(window, |winit_window| {
+        winit_window.set_window_level(if on_top {
+            winit::window::WindowLevel::AlwaysOnTop
+        } else {
+            winit::window::WindowLevel::Normal
+        });
     });
+    if let Some((x, y, _, _, _)) = compute_popup_placement(
+        window,
+        stack,
+        logical_w,
+        logical_h,
+        prefer_cursor,
+        screen_mode,
+        remembered,
+    ) {
+        let _ = with_winit(window, |winit_window| {
+            if on_top {
+                winit_window
+                    .request_user_attention(Some(winit::window::UserAttentionType::Critical));
+            }
+            winit_window.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+        });
+    }
+}
+
+/// 直接问 X 服务器要屏幕几何（物理像素）。winit 在某些裸 X / 合成器会话里
+/// `available_monitors()` 返回空，这时用它兜底，避免弹窗留在 (0,0)。
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_screen_boxes() -> Vec<reminder_core::MonitorBox> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let Ok((connection, screen_num)) = x11rb::connect(None) else {
+        return Vec::new();
+    };
+    let Some(screen) = connection.setup().roots.get(screen_num) else {
+        return Vec::new();
+    };
+    let mut boxes = vec![reminder_core::MonitorBox {
+        x: 0,
+        y: 0,
+        width: u32::from(screen.width_in_pixels),
+        height: u32::from(screen.height_in_pixels),
+    }];
+    // RandR 能报多屏时用它的分割结果，替掉上面那个整块屏幕。
+    if let Ok(cookie) = connection.randr_get_monitors(screen.root, true) {
+        if let Ok(reply) = cookie.reply() {
+            let mut real: Vec<reminder_core::MonitorBox> = reply
+                .monitors
+                .iter()
+                .map(|monitor| reminder_core::MonitorBox {
+                    x: i32::from(monitor.x),
+                    y: i32::from(monitor.y),
+                    width: u32::from(monitor.width),
+                    height: u32::from(monitor.height),
+                })
+                .collect();
+            if !real.is_empty() {
+                real.sort_by_key(|item| (item.x, item.y));
+                boxes = real;
+            }
+        }
+    }
+    boxes
+}
+
+#[cfg(not(all(unix, not(target_os = "macos"))))]
+fn x11_screen_boxes() -> Vec<reminder_core::MonitorBox> {
+    Vec::new()
 }
 
 /// 纯 X11 会话下向 X 服务器查询全局光标位置（物理像素）。
@@ -4999,13 +5246,15 @@ fn place_main(window: &slint::Window) {
     // 主窗口固定跟随主屏，与「弹窗屏幕」设置无关。
     place_window(
         window,
-        0,
-        1100,
-        740,
-        false,
-        false,
-        PopupScreen::Primary,
-        None,
+        Placement {
+            stack: 0,
+            logical_w: 1100,
+            logical_h: 740,
+            on_top: false,
+            prefer_cursor: false,
+            screen_mode: PopupScreen::Primary,
+            remembered: None,
+        },
     );
 }
 
@@ -5102,11 +5351,32 @@ fn select_backend() -> Result<(), String> {
 fn tray_popup_attributes(
     attributes: winit::window::WindowAttributes,
 ) -> winit::window::WindowAttributes {
+    // 提醒弹窗：创建即定位、且先不显示，等 Rust 侧摆好再 show()。
+    if let Some((x, y)) = PENDING_POPUP_POS.with(Cell::take) {
+        // 关键是 with_visible(false)：窗口先不可见地建出来，等位置设好再显示，
+        // 中间不会有任何一帧露在 (0,0)。只加 with_position 是不够的，
+        // 部分窗口管理器/X 服务器会先把窗口映射到默认位置再处理位置请求。
+        return popup_window(attributes)
+            .with_position(winit::dpi::PhysicalPosition::new(x, y))
+            .with_visible(false);
+    }
     if !TRAY_POPUP.with(Cell::get) {
         return attributes;
     }
     TRAY_POPUP.with(|flag| flag.set(false));
     popup_window(attributes)
+}
+
+/// 托盘菜单创建完之后清掉残留标记。
+///
+/// 这个 hook 是「下一个窗口」式的全局标记，只要有一次窗口没建出来（创建失败、
+/// 或走到了不建窗口的分支），标记就会留到下一次别处创建窗口时被误用。
+/// 菜单收尾时统一清一次，保证「后台不再冒出多余的小窗口」。
+fn clear_stray_popup_flag(stage: &str) {
+    if TRAY_POPUP.with(Cell::get) {
+        TRAY_POPUP.with(|flag| flag.set(false));
+        eprintln!("托盘菜单标记未被消费，已在{stage}清掉");
+    }
 }
 
 fn popup_window(

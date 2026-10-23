@@ -21,7 +21,7 @@ slint = { version = "=1.18.1", default-features = false, features = [
 ] }
 winit = "0.30.13"
 image = { version = "0.25", default-features = false, features = ["png"] }
-x11rb = { version = "0.13", features = ["randr"] }
+x11rb = { version = "0.13", features = ["randr", "xtest"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # 只用来回查会话总线（确认托盘图标是否真的注册上）。ksni 已经把 zbus 带进依赖树，

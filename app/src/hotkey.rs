@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::thread;
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::time::Duration;
 
 use crate::logutil::Logger;

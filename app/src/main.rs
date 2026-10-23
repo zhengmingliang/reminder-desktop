@@ -8,6 +8,7 @@ mod glue;
 mod hotkey;
 mod instance;
 mod logutil;
+mod menu_watch;
 mod notify;
 mod runtime;
 mod session;
@@ -45,6 +46,7 @@ const USAGE: &str = "\
 
 其它参数：
   --check         不打开窗口，做一遍自检后退出
+  --hidden        后台启动：不显示主窗口，只留托盘图标与提醒调度（开机自启用）
   --smoke         打开窗口后马上退出
   --after-update  更新替换后由旧进程拉起，多等一会儿再判断有没有别的实例";
 
@@ -70,6 +72,7 @@ fn run() -> Result<(), String> {
     glue::run(
         args.iter().any(|arg| arg == "--smoke"),
         args.iter().any(|arg| arg == "--after-update"),
+        args.iter().any(|arg| arg == "--hidden"),
     )
 }
 

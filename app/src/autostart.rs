@@ -1,6 +1,7 @@
 //! 开机自启动：Linux 写 XDG autostart 文件，macOS 写 LaunchAgent，
 //! Windows 写当前用户的 Run 注册表项。只影响当前用户，不需要管理员权限。
 
+#[cfg(not(target_os = "windows"))]
 use std::path::PathBuf;
 #[cfg(not(target_os = "windows"))]
 use std::{fs, io};
@@ -34,7 +35,8 @@ pub fn set_enabled(on: bool) -> Result<(), String> {
         let status = if on {
             std::process::Command::new("reg")
                 .args(["add", RUN_KEY, "/v", APP_ID, "/t", "REG_SZ", "/d"])
-                .arg(format!("\"{exe}\""))
+                // 开机自启一律后台启动，不带出主窗口。
+                .arg(format!("\"{exe}\" --hidden"))
                 .arg("/f")
                 .status()
         } else {
@@ -95,7 +97,8 @@ fn entry_path() -> Result<PathBuf, String> {
 fn entry_text(exe: &str) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName=桌面提醒\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-        desktop_exec(exe)
+        // 开机自启一律后台启动：登录时不该弹出主窗口，只留托盘图标。
+        desktop_exec_with(&[exe, "--hidden"])
     )
 }
 
@@ -106,11 +109,21 @@ fn entry_text(exe: &str) -> String {
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">\n<dict>\n\
 \t<key>Label</key>\n\t<string>{LABEL}</string>\n\
-\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}</string>\n\t</array>\n\
+\t<key>ProgramArguments</key>\n\t<array>\n\t\t<string>{}</string>\n\t\t<string>--hidden</string>\n\t</array>\n\
 \t<key>RunAtLoad</key>\n\t<true/>\n\
 </dict>\n</plist>\n",
         xml_escape(exe)
     )
+}
+
+/// Exec 字段：把程序路径和参数拼成一条命令，路径加引号并转义。
+#[cfg(any(target_os = "linux", test))]
+fn desktop_exec_with(args: &[&str]) -> String {
+    let mut parts = Vec::with_capacity(args.len());
+    for arg in args {
+        parts.push(desktop_exec(arg));
+    }
+    parts.join(" ")
 }
 
 /// Exec 字段：路径用双引号包起来，并转义引号内有特殊含义的字符；`%` 要写成 `%%`。
