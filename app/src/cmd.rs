@@ -38,6 +38,7 @@ pub fn is_command(args: &[String]) -> bool {
                 | "remove"
                 | "delete"
                 | "export"
+                | "import"
                 | "backup"
                 | "help"
                 | "-h"
@@ -71,6 +72,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Command::List { all } => list(&data_dir, all, now),
         Command::Show { target } => show(&data_dir, &target, now),
         Command::Export { ics } => export(&data_dir, ics, now),
+        Command::Import { path } => import(&data_dir, &path),
         Command::Backup => backup(&data_dir),
         Command::Done { target } => done(&data_dir, &target, now),
         Command::Snooze { target, minutes } => snooze(&data_dir, &target, minutes, now),
@@ -143,6 +145,34 @@ fn export(data_dir: &Path, ics: bool, now: chrono::DateTime<Local>) -> Result<()
     fs::write(&path, text).map_err(|error| format!("写入导出文件失败：{error}"))?;
     // 只打路径，脚本里可以直接接着处理。
     println!("{}", path.display());
+    Ok(())
+}
+
+/// 从 JSON 导出或 .ics 日历导入，和界面上的「导入」走同一套合并逻辑。
+fn import(data_dir: &Path, path: &str) -> Result<(), String> {
+    let file = Path::new(path);
+    let text = fs::read_to_string(file).map_err(|error| format!("读取文件失败：{error}"))?;
+    let looks_like_ics = file
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ics"))
+        || text.contains("BEGIN:VCALENDAR");
+    let (incoming, skipped_note) = if looks_like_ics {
+        let report = reminder_core::from_ics(&text, Local::now())?;
+        let note = if report.skipped.is_empty() {
+            String::new()
+        } else {
+            format!("，跳过 {} 条无法导入的日程", report.skipped.len())
+        };
+        for reason in &report.skipped {
+            eprintln!("跳过：{reason}");
+        }
+        (report.reminders, note)
+    } else {
+        (reminder_core::from_json(&text)?, String::new())
+    };
+    let mut store = open_store(data_dir);
+    let (added, skipped) = store.merge_import(incoming, Local::now().timestamp_millis())?;
+    println!("已导入 {added} 条，跳过 {skipped} 条（已存在或在回收站）{skipped_note}");
     Ok(())
 }
 
@@ -263,6 +293,7 @@ fn print_usage() {
   reminder resume <序号|id>                      重新启用一条
   reminder rm <序号|id> [--hard]                 移入回收站 / 彻底删除
   reminder export [--ics]                        导出 JSON 或日历文件（打印路径）
+  reminder import <文件>                        导入 JSON 导出或 .ics 日历（合并，不覆盖）
   reminder backup                                立即备份一份
   reminder help                                  显示这段说明
 

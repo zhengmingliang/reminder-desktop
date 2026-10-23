@@ -6,6 +6,7 @@ pub mod audio;
 pub mod cli;
 pub mod cmd;
 pub mod hotkey;
+pub mod ics;
 pub mod model;
 pub mod schedule;
 pub mod settings;
@@ -23,6 +24,7 @@ pub use cmd::{
     short_id, title_of, visible_reminders, Command,
 };
 pub use hotkey::{default_main, default_new, from_text as hotkey_from_text, parse_hotkey, Hotkey};
+pub use ics::{from_ics, ImportReport};
 pub use model::{
     millis_to_local, tag_color, tag_rgb, Draft, Kind, Priority, Reminder, Schedule, Status,
     ACTION_MAX, COMMAND_MAX, TAG_COLORS, TAG_MAX, WORKDIR_MAX,

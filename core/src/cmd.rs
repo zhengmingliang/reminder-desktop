@@ -19,6 +19,7 @@ pub enum Command {
     Resume { target: String },
     Remove { target: String, hard: bool },
     Export { ics: bool },
+    Import { path: String },
     Backup,
     Help,
 }
@@ -50,6 +51,12 @@ pub fn parse_command(name: &str, args: &[String]) -> Result<Command, String> {
         "rm" | "remove" | "delete" => Ok(Command::Remove {
             target: first()?,
             hard: args.iter().any(|arg| arg == "--hard"),
+        }),
+        "import" => Ok(Command::Import {
+            path: args
+                .first()
+                .cloned()
+                .ok_or_else(|| "import 需要指定文件路径".to_string())?,
         }),
         "export" => Ok(Command::Export {
             ics: args.iter().any(|arg| arg == "--ics"),

@@ -2654,12 +2654,40 @@ impl Session {
                 return;
             }
         };
-        let incoming = match reminder_core::from_json(&text) {
-            Ok(items) => items,
-            Err(error) => {
-                self.set_transfer_status(error.clone());
-                self.toast(&error);
-                return;
+        // 按扩展名和内容判断是 JSON 导出还是日历文件；两者都读不出来才报错。
+        let looks_like_ics = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("ics"))
+            || text.contains("BEGIN:VCALENDAR");
+        let (incoming, skipped_note) = if looks_like_ics {
+            match reminder_core::from_ics(&text, Local::now()) {
+                Ok(report) => {
+                    let note = if report.skipped.is_empty() {
+                        String::new()
+                    } else {
+                        // 跳过的原因写进日志，界面上只说数量，避免一屏都是细节。
+                        self.log.log(
+                            "INFO",
+                            &format!("日历导入跳过：{}", report.skipped.join("；")),
+                        );
+                        format!("，跳过 {} 条无法导入的日程", report.skipped.len())
+                    };
+                    (report.reminders, note)
+                }
+                Err(error) => {
+                    self.set_transfer_status(error.clone());
+                    self.toast(&error);
+                    return;
+                }
+            }
+        } else {
+            match reminder_core::from_json(&text) {
+                Ok(items) => (items, String::new()),
+                Err(error) => {
+                    self.set_transfer_status(error.clone());
+                    self.toast(&error);
+                    return;
+                }
             }
         };
         let now_ms = Local::now().timestamp_millis();
@@ -2675,9 +2703,11 @@ impl Session {
                     ),
                 );
                 let message = if skipped > 0 {
-                    format!("已导入 {added} 条，跳过 {skipped} 条（已存在或在回收站）")
+                    format!(
+                        "已导入 {added} 条，跳过 {skipped} 条（已存在或在回收站）{skipped_note}"
+                    )
                 } else {
-                    format!("已导入 {added} 条提醒")
+                    format!("已导入 {added} 条提醒{skipped_note}")
                 };
                 self.set_transfer_status(message.clone());
                 self.toast(&message);
