@@ -10,7 +10,8 @@ use reminder_core::{
     due_reminders, early_reminders, format_point, millis_to_local, next_wake, read_sound,
     skipped_reminders, DueHit, EarlyHit, Priority, Reminder, Schedule, Store,
 };
-use rodio::{Decoder, OutputStream, Sink};
+use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::logutil::Logger;
 
@@ -42,44 +43,80 @@ pub struct Notice {
     pub action: Option<reminder_core::ReminderAction>,
 }
 
+/// 播放失败后的重试退避：1 分钟、2 分钟、4 分钟，封顶 5 分钟。
+/// 中间的等待用睡眠实现，不占 CPU，也不阻塞别的线程。
+const AUDIO_RETRY_BACKOFF: [Duration; 3] = [
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(240),
+];
+/// 一次播放已经重试了三轮（1 + 2 + 4 分钟）才算「彻底没响」。
+/// 到这一步就该告诉用户，而不是让他以为提醒根本没触发。
+pub const AUDIO_FAIL_WARN_THRESHOLD: u32 = 1;
+
 pub struct Player {
     tx: Option<SyncSender<Vec<u8>>>,
-    init_error: Option<String>,
+    /// 音频线程回报的播放结果：true 成功、false 失败。收到就更新 failures。
+    outcome: Mutex<Receiver<bool>>,
+    /// 连续还没响成功的次数。成功一次就清零。
+    failures: AtomicU32,
 }
 
 impl Player {
     pub fn start(log: Arc<Logger>) -> Self {
         let (tx, rx) = mpsc::sync_channel(8);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
-        thread::Builder::new()
+        let (outcome_tx, outcome_rx) = mpsc::channel::<bool>();
+        let thread_log = log.clone();
+        let spawned = thread::Builder::new()
             .name("reminder-audio".into())
-            .spawn(move || audio_loop(rx, ready_tx, log))
-            .ok();
-        match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Self {
-                tx: Some(tx),
-                init_error: None,
-            },
-            Ok(Err(error)) => Self {
-                tx: None,
-                init_error: Some(error),
-            },
-            Err(_) => Self {
-                tx: None,
-                init_error: Some("音频设备初始化超时".into()),
-            },
+            .spawn(move || audio_loop(rx, ready_tx, outcome_tx, thread_log))
+            .is_ok();
+        // 启动时探测一次，只是为了让「一开始就没有声卡」这种情况尽早出现在日志里；
+        // 探测失败不再把播放能力钉死——之后每次播放都会重新试。
+        let init_error = if spawned {
+            match ready_rx.recv_timeout(Duration::from_secs(2)) {
+                Ok(Ok(())) => None,
+                Ok(Err(error)) => Some(error),
+                Err(_) => Some("音频设备初始化超时，稍后播放时会重试".into()),
+            }
+        } else {
+            Some("无法启动音频线程".into())
+        };
+        if let Some(error) = &init_error {
+            log.log("WARN", &format!("{error}（每次响铃时会重新探测设备）"));
+        }
+        Self {
+            tx: Some(tx),
+            outcome: Mutex::new(outcome_rx),
+            failures: AtomicU32::new(0),
         }
     }
 
-    pub fn play_bytes(&self, bytes: Vec<u8>) -> Result<(), String> {
-        if let Some(error) = &self.init_error {
-            return Err(error.clone());
+    /// 连续失败次数，界面据此判断要不要提示一次。
+    /// 先把音频线程回报的结果收干净，再读计数。
+    pub fn consecutive_failures(&self) -> u32 {
+        let guard = self
+            .outcome
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        while let Ok(success) = guard.try_recv() {
+            if success {
+                self.failures.store(0, Ordering::Relaxed);
+            } else {
+                self.failures.fetch_add(1, Ordering::Relaxed);
+            }
         }
+        self.failures.load(Ordering::Relaxed)
+    }
+
+    pub fn play_bytes(&self, bytes: Vec<u8>) -> Result<(), String> {
         let Some(tx) = &self.tx else {
             return Err("音频播放未就绪".into());
         };
         tx.try_send(bytes)
-            .map_err(|_| "铃声正在排队，请稍后再试".to_string())
+            .map_err(|_| "铃声正在排队，请稍后再试".to_string())?;
+        Ok(())
     }
 
     pub fn play_reminder(&self, enabled: bool, path: &str) -> Result<(), String> {
@@ -87,36 +124,88 @@ impl Player {
             return Ok(());
         }
         let bytes = read_sound(&reminder_core::AudioSource::from_path(path))?;
+        // 排队失败（音频线程还没起来）只算「这次没排上」，不累计设备失败次数。
         self.play_bytes(bytes)
     }
 }
 
-fn audio_loop(rx: Receiver<Vec<u8>>, ready: SyncSender<Result<(), String>>, log: Arc<Logger>) {
-    let stream = match OutputStream::try_default() {
-        Ok(stream) => {
-            let _ = ready.send(Ok(()));
-            stream
-        }
-        Err(error) => {
-            let message = format!("没有可用的音频输出设备：{error}");
-            log.log("WARN", &message);
-            let _ = ready.send(Err(message));
-            return;
-        }
-    };
-    let (_stream, handle) = stream;
+fn audio_loop(
+    rx: Receiver<Vec<u8>>,
+    ready: SyncSender<Result<(), String>>,
+    outcome: mpsc::Sender<bool>,
+    log: Arc<Logger>,
+) {
+    // 设备按需探测：上次的 stream 一旦失败就丢掉，下次播放重新 try_default()。
+    // 这样中途插耳机、切换默认声卡、从休眠恢复之后都能自己恢复，不用重启程序。
+    let mut output: Option<(OutputStream, OutputStreamHandle)> = probe();
+    let _ = ready.send(match output {
+        Some(_) => Ok(()),
+        None => Err("没有可用的音频输出设备".into()),
+    });
+
     while let Ok(bytes) = rx.recv() {
-        match Decoder::new(Cursor::new(bytes)) {
-            Ok(source) => match Sink::try_new(&handle) {
-                Ok(sink) => {
-                    sink.append(source);
-                    sink.detach();
+        let mut attempt = 0usize;
+        let played = loop {
+            if output.is_none() {
+                output = probe();
+            }
+            let Some((_stream, handle)) = &output else {
+                if attempt >= AUDIO_RETRY_BACKOFF.len() {
+                    log.log("ERROR", "音频设备连续不可用，这次铃声放弃播放");
+                    break false;
                 }
-                Err(error) => log.log("WARN", &format!("无法播放铃声：{error}")),
-            },
-            Err(error) => log.log("WARN", &format!("无法解码铃声：{error}")),
+                let wait = retry_wait(attempt);
+                log.log(
+                    "WARN",
+                    &format!(
+                        "音频设备不可用，{} 秒后重试（第 {} 次）",
+                        wait.as_secs(),
+                        attempt + 1
+                    ),
+                );
+                thread::sleep(wait);
+                attempt += 1;
+                continue;
+            };
+            match play_once(handle, &bytes) {
+                Ok(()) => break true,
+                Err(error) => {
+                    log.log("WARN", &format!("播放铃声失败：{error}，将重新探测设备"));
+                    // 设备可能被拔掉或切走了，丢掉这个 stream 下次重新探测。
+                    output = None;
+                    attempt += 1;
+                    if attempt >= AUDIO_RETRY_BACKOFF.len() {
+                        log.log("ERROR", "铃声连续播放失败，这次放弃");
+                        break false;
+                    }
+                    thread::sleep(retry_wait(attempt));
+                }
+            }
+        };
+        if played && attempt > 0 {
+            // 重试之后才响的，要留一条记录：这正是「设备中途恢复」的证据。
+            log.log("INFO", &format!("铃声在重试 {attempt} 次后播放成功"));
         }
+        let _ = outcome.send(played);
     }
+}
+
+/// 第 `attempt` 次重试要等多久。超出表长时用最后一档，不会无限拉长。
+fn retry_wait(attempt: usize) -> Duration {
+    AUDIO_RETRY_BACKOFF[attempt.min(AUDIO_RETRY_BACKOFF.len() - 1)]
+}
+
+fn probe() -> Option<(OutputStream, OutputStreamHandle)> {
+    OutputStream::try_default().ok()
+}
+
+fn play_once(handle: &OutputStreamHandle, bytes: &[u8]) -> Result<(), String> {
+    let source = Decoder::new(Cursor::new(bytes.to_vec()))
+        .map_err(|error| format!("无法解码铃声：{error}"))?;
+    let sink = Sink::try_new(handle).map_err(|error| format!("无法创建播放通道：{error}"))?;
+    sink.append(source);
+    sink.detach();
+    Ok(())
 }
 
 pub type Wake = Arc<(Mutex<()>, Condvar)>;
@@ -318,5 +407,53 @@ fn wait_for(store: &Mutex<Store>) -> Duration {
         Duration::from_millis(100)
     } else {
         (distance - Duration::from_secs(1)).min(Duration::from_secs(5))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 退避序列是 1 → 2 → 4 分钟，之后一直封顶在最后一档，不会无限拉长。
+    #[test]
+    fn retry_backoff_grows_then_caps() {
+        assert_eq!(retry_wait(0), Duration::from_secs(60));
+        assert_eq!(retry_wait(1), Duration::from_secs(120));
+        assert_eq!(retry_wait(2), Duration::from_secs(240));
+        assert_eq!(retry_wait(9), Duration::from_secs(240), "超出表长要封顶");
+        assert!(AUDIO_RETRY_BACKOFF.iter().all(|wait| !wait.is_zero()));
+    }
+
+    /// 播放结果计数：彻底失败累加，成功立即清零。阈值用于「一次彻底失败就提示」。
+    #[test]
+    fn failure_counter_resets_on_success() {
+        let (tx, rx) = mpsc::channel::<bool>();
+        let player = Player {
+            tx: None,
+            outcome: Mutex::new(rx),
+            failures: AtomicU32::new(0),
+        };
+        assert_eq!(player.consecutive_failures(), 0);
+        for _ in 0..AUDIO_FAIL_WARN_THRESHOLD {
+            tx.send(false).unwrap();
+        }
+        assert_eq!(player.consecutive_failures(), AUDIO_FAIL_WARN_THRESHOLD);
+        // 再收也不会重复消费。
+        assert_eq!(player.consecutive_failures(), AUDIO_FAIL_WARN_THRESHOLD);
+        tx.send(true).unwrap();
+        assert_eq!(player.consecutive_failures(), 0, "成功一次就要清零");
+    }
+
+    /// 没有音频线程时，播放请求要给出明确错误而不是 panic。
+    #[test]
+    fn play_without_channel_reports_error() {
+        let (_tx, rx) = mpsc::channel::<bool>();
+        let player = Player {
+            tx: None,
+            outcome: Mutex::new(rx),
+            failures: AtomicU32::new(0),
+        };
+        let error = player.play_bytes(vec![0u8; 4]).unwrap_err();
+        assert!(error.contains("未就绪"), "{error}");
     }
 }

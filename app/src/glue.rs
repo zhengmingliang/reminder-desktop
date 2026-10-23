@@ -22,7 +22,7 @@ use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 use crate::hotkey::{self, HotkeyCommand};
 use crate::instance::{self, Launch};
 use crate::logutil::Logger;
-use crate::runtime::{self, Notice, Player, Wake};
+use crate::runtime::{self, Notice, Player, Wake, AUDIO_FAIL_WARN_THRESHOLD};
 use crate::session::SessionKind;
 use crate::xembed_tray::{self, TrayCommand};
 
@@ -177,6 +177,8 @@ struct Session {
     sort_mode: Cell<SortMode>,
     /// 当前标签筛选；None 表示不过滤。
     tag_filter: RefCell<Option<String>>,
+    /// 本次运行里已经因为「铃声连续失败」提示过一次，避免反复打扰。
+    audio_warned: Cell<bool>,
 }
 
 /// 拿实例锁。after_update 时旧进程还在退出，锁可能要过一会儿才释放，先重试几轮。
@@ -330,6 +332,7 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         pending_purge: RefCell::new(None),
         sort_mode: Cell::new(settings.sort_mode),
         tag_filter: RefCell::new(None),
+        audio_warned: Cell::new(false),
     });
 
     if let Some(reason) = lock_store(&store)
@@ -424,6 +427,8 @@ pub fn run(smoke: bool, after_update: bool) -> Result<(), String> {
         Duration::from_millis(200),
         move || {
             ticks = ticks.wrapping_add(1);
+            // 音频设备可能在任何时刻恢复，提示也随时可能该出现，所以每秒看一眼。
+            timed.poll_audio_health();
             if ticks.is_multiple_of(5) {
                 timed.tick_clock();
                 timed.refresh_list();
@@ -2603,7 +2608,8 @@ impl Session {
             return;
         }
         match self.player.play_reminder(true, &path) {
-            Ok(()) => self.toast("正在试听"),
+            // 排队成功只说明请求发出去了；设备真不可用时由连续失败计数兜底并提示。
+            Ok(()) => self.toast("正在试听（没声音的话会提示音频设备不可用）"),
             Err(error) => self.toast(&error),
         }
     }
@@ -3334,26 +3340,54 @@ impl Session {
                     session
                         .log
                         .log("INFO", &format!("提醒未确认，再次响铃：{title}"));
-                    if let Err(error) = session.player.play_reminder(sound_enabled, &sound_path) {
-                        session.log.log("WARN", &format!("铃声未播放：{error}"));
-                    }
+                    session.play_notice_sound(sound_enabled, &sound_path);
                     focus_window(popup.window());
                     pin_popup(popup.window());
                 },
             );
             timers.push(timer);
         }
-        if let Err(error) = self
-            .player
-            .play_reminder(notice.sound_enabled, &notice.sound_path)
-        {
-            self.log.log("WARN", &format!("铃声未播放：{error}"));
-        }
+        self.play_notice_sound(notice.sound_enabled, &notice.sound_path);
         self.popups.borrow_mut().push(PopupSlot {
             id,
             window: popup,
             _timers: timers,
         });
+    }
+
+    /// 播一次铃声，并在「连续多次都没响」时提示一次。
+    ///
+    /// 音频设备改成按需探测之后，插耳机、切默认声卡、从休眠恢复都能自己恢复，
+    /// 但极短的空窗期仍可能漏掉一次。这里不假装成功：连续失败到阈值就在状态栏说清楚，
+    /// 让用户知道「提醒本身触发了，只是没响」，而不是以为提醒没来。
+    fn play_notice_sound(&self, enabled: bool, path: &str) {
+        if let Err(error) = self.player.play_reminder(enabled, path) {
+            // 排队失败不算设备失败；真正的播放结果由音频线程回报。
+            self.log.log("WARN", &format!("铃声未播放：{error}"));
+        }
+        // 音频线程的重试要跑好几分钟，所以这里只做一次即时检查，
+        // 剩下的交给每秒一次的 poll_audio_health 去盯。
+        self.poll_audio_health();
+    }
+
+    /// 每秒看一次音频线程的回报：一次播放彻底失败（重试三轮都没响）就提示一次。
+    /// 用户需要知道「提醒触发了，但没响」，而不是以为提醒根本没来。
+    fn poll_audio_health(&self) {
+        let failures = self.player.consecutive_failures();
+        if failures < AUDIO_FAIL_WARN_THRESHOLD || self.audio_warned.get() {
+            return;
+        }
+        self.audio_warned.set(true);
+        self.log.log(
+            "WARN",
+            &format!("铃声连续 {failures} 次没响，可能是音频设备不可用"),
+        );
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_status_text(
+                format!("提醒已触发，但铃声 {failures} 次没响，请检查音频设备").into(),
+            );
+        }
+        self.toast("铃声没响：音频设备不可用，提醒本身已触发");
     }
 
     fn hide_main(&self) {
