@@ -707,6 +707,22 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
         let session = session.clone();
         move |minutes| session.set_repeat_minutes(minutes)
     });
+    ui.on_list_move({
+        let session = session.clone();
+        move |delta| session.list_move(delta)
+    });
+    ui.on_list_open({
+        let session = session.clone();
+        move || session.list_open()
+    });
+    ui.on_list_remove({
+        let session = session.clone();
+        move || session.list_remove()
+    });
+    ui.on_list_toggle({
+        let session = session.clone();
+        move || session.list_toggle()
+    });
     ui.on_popup_screen_changed({
         let session = session.clone();
         move |index| session.set_popup_screen(index)
@@ -1367,6 +1383,106 @@ impl Session {
         if let Some(ui) = self.ui.upgrade() {
             ui.set_dialog("".into());
         }
+    }
+
+    /// 列表键盘导航：上下移动选中项。
+    ///
+    /// 选中的是「当前列表里看得见的那些行」，跟 `list` 命令一样按显示顺序算，
+    /// 所以按一下下箭头就是下一个看得见的条目，不会被隐藏的分组带偏。
+    fn list_move(&self, delta: i32) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let rows = ui.get_rows();
+        let len = rows.row_count();
+        let current_id = ui.get_list_selected().to_string();
+        let current = if current_id.is_empty() {
+            None
+        } else {
+            (0..len).find(|index| {
+                rows.row_data(*index)
+                    .is_some_and(|row| row.id.as_str() == current_id)
+            })
+        };
+        let Some(next) = reminder_core::move_selection(len, current, delta) else {
+            return;
+        };
+        let Some(row) = rows.row_data(next) else {
+            return;
+        };
+        ui.set_list_selected(row.id.clone());
+        *self.selected.borrow_mut() = Some(row.id.to_string());
+        // 键盘选中也要滚动到可见位置：列表长的时候，选中项跑到屏幕外等于没选。
+        self.refresh_list();
+    }
+
+    /// Enter：打开当前选中项的编辑页。
+    fn list_open(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let id = ui.get_list_selected().to_string();
+        if id.is_empty() {
+            return;
+        }
+        self.load_id(&id);
+        ui.set_main_view("edit".into());
+    }
+
+    /// Delete：把当前选中项移入回收站。
+    fn list_remove(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let id = ui.get_list_selected().to_string();
+        if id.is_empty() {
+            return;
+        }
+        // 复用回收站逻辑：先记下当前行在列表里的位置，删完把选中挪到相邻一条，
+        // 这样连续按 Delete 不会「删一条跳回顶部」。
+        let rows = ui.get_rows();
+        let index = (0..rows.row_count())
+            .find(|at| rows.row_data(*at).is_some_and(|row| row.id.as_str() == id));
+        self.soft_delete_many(std::slice::from_ref(&id));
+        let rows = ui.get_rows();
+        let len = rows.row_count();
+        let next = match (index, len) {
+            (_, 0) => None,
+            (Some(at), _) => Some(at.min(len - 1)),
+            (None, _) => Some(0),
+        };
+        match next.and_then(|at| rows.row_data(at)) {
+            Some(row) => {
+                ui.set_list_selected(row.id.clone());
+                *self.selected.borrow_mut() = Some(row.id.to_string());
+            }
+            None => ui.set_list_selected("".into()),
+        }
+    }
+
+    /// Space：切换当前选中项的启用状态。用法和「暂停」「重新启用」一致。
+    fn list_toggle(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let id = ui.get_list_selected().to_string();
+        if id.is_empty() {
+            return;
+        }
+        let enabled = {
+            let store = lock_store(&self.store);
+            store
+                .reminders
+                .iter()
+                .find(|item| item.id == id)
+                .map(|item| item.enabled)
+                .unwrap_or(true)
+        };
+        let mut multi = self.multi_selected.borrow_mut();
+        multi.clear();
+        multi.insert(id);
+        drop(multi);
+        self.multi_set_enabled(!enabled);
     }
 
     fn delete_loaded(&self) {
@@ -3220,6 +3336,18 @@ impl Session {
                 .collect()
         };
         let visible = rows.len();
+        // 键盘选中的 id 要跟着列表刷新：条目被删掉、被筛掉之后不能还悬着。
+        let selected_id = self.selected.borrow().clone();
+        let still_present = selected_id
+            .as_ref()
+            .is_some_and(|id| rows.iter().any(|row| row.id.as_str() == id.as_str()));
+        let keep = if still_present {
+            selected_id.unwrap_or_default()
+        } else {
+            *self.selected.borrow_mut() = None;
+            String::new()
+        };
+        ui.set_list_selected(keep.into());
         // 顶栏「下一次」胶囊不能在回收站里指向已删除条目。
         ui.set_has_next(!trash_mode && visible > 0);
         // 概览的「今天时间线」「最近记录」也用真实数据（不含回收站）。

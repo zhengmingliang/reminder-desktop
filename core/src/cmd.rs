@@ -201,6 +201,29 @@ pub fn visible_reminders(
     items
 }
 
+/// 列表键盘导航：按下上下键后，选中项应该落在第几个。
+///
+/// `current` 是当前选中项在列表里的下标，None 表示还没选中。
+/// 返回 None 表示列表为空、没有可选项。到头之后不循环，停在边界上——
+/// 提醒列表不是菜单，转圈跳回顶部容易误操作。
+pub fn move_selection(len: usize, current: Option<usize>, delta: i32) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let last = len - 1;
+    let Some(current) = current else {
+        // 还没选中时：向下从第一条开始，向上从最后一条开始。
+        return Some(if delta >= 0 { 0 } else { last });
+    };
+    let current = current.min(last);
+    let next = if delta < 0 {
+        current.saturating_sub(delta.unsigned_abs() as usize)
+    } else {
+        current.saturating_add(delta as usize).min(last)
+    };
+    Some(next)
+}
+
 /// 单条提醒的一行摘要：`1. 交季度报表  明天 09:00  循环  紧急  [3f2a]`
 pub fn format_row(index: usize, reminder: &Reminder, now: DateTime<Local>) -> String {
     let when = match next_occurrence_ms(reminder) {
@@ -517,6 +540,31 @@ mod tests {
         );
         assert_eq!(title_of(&with_trash, &trashed.id), "丙");
         assert_eq!(title_of(&with_trash, "nope"), "");
+    }
+
+    /// 上下键移动：到头停住、没选中时从两端进入、空列表返回 None。
+    #[test]
+    fn move_selection_stops_at_both_ends() {
+        assert_eq!(move_selection(0, None, 1), None);
+        assert_eq!(
+            move_selection(3, None, 1),
+            Some(0),
+            "没选中时向下从第一条开始"
+        );
+        assert_eq!(
+            move_selection(3, None, -1),
+            Some(2),
+            "没选中时向上从最后一条开始"
+        );
+        assert_eq!(move_selection(3, Some(0), 1), Some(1));
+        assert_eq!(move_selection(3, Some(2), 1), Some(2), "到底要停住，不循环");
+        assert_eq!(move_selection(3, Some(0), -1), Some(0), "到顶要停住");
+        assert_eq!(move_selection(3, Some(1), 5), Some(2), "一次跨多行也不越界");
+        assert_eq!(
+            move_selection(3, Some(9), 1),
+            Some(2),
+            "旧下标越界时先夹回来"
+        );
     }
 
     #[test]

@@ -20,8 +20,8 @@ pub use action::{
 };
 pub use audio::{check_sound_file, decode_bytes, read_sound, AudioSource, DEFAULT_CHIME};
 pub use cmd::{
-    format_detail, format_row, parse_command, parse_snooze_arg, resolve_in_all, resolve_target,
-    short_id, title_of, visible_reminders, Command,
+    format_detail, format_row, move_selection, parse_command, parse_snooze_arg, resolve_in_all,
+    resolve_target, short_id, title_of, visible_reminders, Command,
 };
 pub use hotkey::{default_main, default_new, from_text as hotkey_from_text, parse_hotkey, Hotkey};
 pub use ics::{from_ics, ImportReport};

@@ -95,7 +95,12 @@ export component PopupWindow inherits Window {
     callback run-action();
     callback show-next();
 
-    FocusScope {
+    // 自动化测试用：没有窗口管理器时显式把键盘焦点交给弹窗。
+    public function take-key-focus() {
+        popup-scope.focus();
+    }
+
+    popup-scope := FocusScope {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
@@ -110,6 +115,9 @@ export component PopupWindow inherits Window {
             if (event.text == "4") { root.snooze(60); return accept; }
             if (event.text == Key.Return) { root.dismiss(); return accept; }
             if (event.text == Key.Escape) { root.dismiss(); return accept; }
+            // O：打开主窗口。Enter 已经占给「知道了」（按钮上也这么写着），
+            // 所以打开主窗口另给一个字母键，并在按钮上标出来。
+            if (event.text == "o" || event.text == "O") { root.open-main(); return accept; }
             reject
         }
 
@@ -615,6 +623,14 @@ export component PopupWindow inherits Window {
                                         font-size: 13px;
                                         font-weight: 500;
                                         color: Theme.text2;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+                                    Text {
+                                        text: "O";
+                                        font-family: root.mono-font;
+                                        font-size: 11px;
+                                        color: Theme.text3;
                                         vertical-alignment: center;
                                         horizontal-stretch: 0;
                                     }
