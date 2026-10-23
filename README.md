@@ -91,7 +91,10 @@
 reminder add 喝水 --in 5m            # 5 分钟后（也可用 1h、2d、45）
 reminder add 站会 --at 09:30          # 今天 09:30，已过则顺延到明天
 reminder add 每日汇总 --cron "0 18 * * 1-5" --body "写日报"
+reminder --popup --title "构建完成" --body "流水线已通过"
 ```
+
+`--popup` 马上弹出和到点提醒相同的原生窗口，命令不等待关闭。界面已在运行时交给它显示。`reminder --mcp` 用标准输入输出把同一个能力暴露成 MCP 工具 `popup`，供别的程序在任务完成时调用。参数和帧格式见 `docs/instant-popup.md`。原有子命令的输出和行为不变。
 
 ## Linux 托盘
 

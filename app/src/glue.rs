@@ -486,6 +486,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
             }
             timed.poll_show_request();
             timed.poll_add_requests();
+            timed.poll_popup_requests();
             timed.poll_updates();
             if ticks.is_multiple_of(TRAY_RETRY_INTERVAL_TICKS) {
                 timed.poll_tray();
@@ -3535,6 +3536,7 @@ impl Session {
                 urgent: false,
                 snooze_left: None,
                 action: None,
+                instant: false,
             })
         } else {
             None
@@ -3617,50 +3619,27 @@ impl Session {
                 return;
             }
         };
-        popup.set_ui_font(ui_font().into());
-        popup.set_window_title(format!("提醒 — {}", notice.title).into());
-        popup.set_heading(notice.title.clone().into());
-        popup.set_body(notice.body.into());
-        popup.set_when_text(notice.when_text.into());
-        popup.set_note(notice.note.into());
-        popup.set_is_snooze(notice.snooze);
-        popup.set_kind_label(notice.kind_label.into());
-        popup.set_tag_text(notice.tag.clone().into());
-        popup.set_tag_color(tag_color_of(&notice.tag));
-        popup.set_priority_kind(notice.priority_kind.clone().into());
-        popup.set_priority_text(notice.priority_label.clone().into());
-        // 稍后次数：有上限才显示剩余，用完则整块收起、只留「知道了」。
-        popup.set_snooze_blocked(notice.snooze_left == Some(0));
-        popup.set_snooze_left(
-            match notice.snooze_left {
-                Some(left) => format!("还能稍后 {left} 次"),
-                None => String::new(),
-            }
-            .into(),
-        );
-        popup.set_custom_minutes(self.snooze_minutes.get().to_string().into());
-        if let Some(action) = &notice.action {
-            popup.set_action_label(action.button_label().into());
-            popup.set_action_text(
-                format!("点一下会{}：{}", action.button_label(), action.summary()).into(),
-            );
-        }
-        popup.set_kicker(if notice.snooze {
-            format!("稍后提醒 · 第 {} 次", notice.snooze_count.saturating_add(1)).into()
-        } else {
-            "提醒".into()
-        });
+        // 立即弹窗没有对应的已存提醒。稍后提醒要靠标题和正文另存一条，
+        // 回调里用的是这份拷贝，不依赖 notice 后面还在不在。
+        let instant = notice.instant;
+        let instant_title = notice.title.clone();
+        let instant_body = notice.body.clone();
         let id = self.popup_seq.get();
         self.popup_seq.set(id + 1);
         let index = self.popups.borrow().len() as u32;
         // 右上角「还有 N 条」：当前弹窗栈里还叠着几条。
         let stack = i32::try_from(self.popups.borrow().len()).unwrap_or(0) + 1;
-        popup.set_stack_count(stack);
+        let repeat_minutes = self.repeat_minutes.get();
+        apply_notice_fields(
+            &popup,
+            &notice,
+            self.snooze_minutes.get(),
+            repeat_minutes,
+            stack,
+        );
         for slot in self.popups.borrow().iter() {
             slot.window.set_stack_count(stack);
         }
-        let repeat_minutes = self.repeat_minutes.get();
-        popup.set_repeat_minutes(i32::try_from(repeat_minutes).unwrap_or(0));
 
         // 「知道了」才算确认；点窗口关闭按钮走的是 close_requested，不写确认时间。
         let session_for_ack = self.clone();
@@ -3677,8 +3656,16 @@ impl Session {
             let session = session_for_snooze.clone();
             let popups = popups.clone();
             let reminder_id = reminder_id.clone();
+            let instant_title = instant_title.clone();
+            let instant_body = instant_body.clone();
             move |minutes| {
-                session.apply_snooze(&reminder_id, u32::try_from(minutes).unwrap_or(0));
+                session.deliver_snooze(
+                    &reminder_id,
+                    instant,
+                    &instant_title,
+                    &instant_body,
+                    u32::try_from(minutes).unwrap_or(0),
+                );
                 dismiss_popup(&popups, id, true);
             }
         });
@@ -3711,10 +3698,18 @@ impl Session {
             let popups = popups.clone();
             let reminder_id = reminder_id.clone();
             let popup_weak = popup.as_weak();
+            let instant_title = instant_title.clone();
+            let instant_body = instant_body.clone();
             move |text| {
                 match reminder_core::cli::parse_duration_minutes(text.as_str()) {
                     Ok(minutes) => {
-                        session.apply_snooze(&reminder_id, minutes);
+                        session.deliver_snooze(
+                            &reminder_id,
+                            instant,
+                            &instant_title,
+                            &instant_body,
+                            minutes,
+                        );
                         dismiss_popup(&popups, id, true);
                     }
                     Err(error) => {
@@ -3730,6 +3725,8 @@ impl Session {
             let session = session_for_snooze.clone();
             let popups = popups.clone();
             let reminder_id = reminder_id.clone();
+            let instant_title = instant_title.clone();
+            let instant_body = instant_body.clone();
             move || {
                 let now = Local::now();
                 let minutes = u32::try_from(
@@ -3737,7 +3734,13 @@ impl Session {
                 )
                 .unwrap_or(5)
                 .max(1);
-                session.apply_snooze(&reminder_id, minutes);
+                session.deliver_snooze(
+                    &reminder_id,
+                    instant,
+                    &instant_title,
+                    &instant_body,
+                    minutes,
+                );
                 dismiss_popup(&popups, id, true);
             }
         });
@@ -4219,6 +4222,15 @@ impl Session {
         }
     }
 
+    /// 普通提醒改原记录；立即弹窗背后没有记录，另存一条到点再响的延迟提醒。
+    fn deliver_snooze(&self, id: &str, instant: bool, title: &str, body: &str, minutes: u32) {
+        if instant {
+            self.schedule_instant_followup(title, body, minutes);
+        } else {
+            self.apply_snooze(id, minutes);
+        }
+    }
+
     /// 稍后提醒：改写触发时间并落盘，成功后刷新列表并提示。
     fn apply_snooze(&self, reminder_id: &str, minutes: u32) {
         let mut store = lock_store(&self.store);
@@ -4245,6 +4257,55 @@ impl Session {
             }
             Some(Err(error)) => self.log.log("WARN", &error),
             None => self.log.log("WARN", "稍后提醒时找不到这条提醒"),
+        }
+    }
+
+    /// 立即弹窗的「稍后」：写成一条新的延迟提醒，交给正在跑的调度去响。
+    fn schedule_instant_followup(&self, title: &str, body: &str, minutes: u32) {
+        let minutes = minutes.max(1);
+        let mut draft = Draft::blank();
+        draft.title = title.to_string();
+        draft.body = body.to_string();
+        draft.kind = Kind::Delay;
+        draft.minutes = minutes.to_string();
+        let mut store = lock_store(&self.store);
+        if store.active_count() >= reminder_core::model::REMINDER_CAP {
+            drop(store);
+            self.toast("提醒数量已达上限，这次稍后没有排上");
+            return;
+        }
+        let now = Local::now();
+        let count = store.reminders.len();
+        match build_reminder_mapped(&draft, None, now, count) {
+            Ok(reminder) => {
+                if let Err(error) = store.upsert(reminder) {
+                    drop(store);
+                    self.log
+                        .log("ERROR", &format!("立即弹窗稍后保存失败：{error}"));
+                    self.toast("稍后提醒没有排上");
+                    return;
+                }
+                drop(store);
+                runtime::poke(&self.wake);
+                self.refresh_list();
+                self.log
+                    .log("INFO", &format!("立即弹窗稍后提醒 minutes={minutes}"));
+                if let Some(ui) = self.ui.upgrade() {
+                    ui.set_status_text(format!("将在 {minutes} 分钟后再次提醒").into());
+                }
+            }
+            Err(report) => {
+                drop(store);
+                let message = report
+                    .errors
+                    .into_iter()
+                    .map(|error| error.message)
+                    .collect::<Vec<_>>()
+                    .join("；");
+                self.log
+                    .log("WARN", &format!("立即弹窗稍后被拒：{message}"));
+                self.toast(&message);
+            }
         }
     }
 
@@ -4430,6 +4491,7 @@ impl Session {
             urgent: reminder.priority.breaks_dnd(),
             snooze_left: reminder.snooze_remaining(),
             action: reminder.action.clone(),
+            instant: false,
         });
         ui.set_status_text("预览弹窗".into());
     }
@@ -4603,6 +4665,25 @@ impl Session {
             self.refresh_list();
             self.toast(&format!("已从命令行添加 {added} 条提醒"));
         }
+    }
+
+    /// 收取 `--popup` 写下的立即弹窗请求，用和到期提醒同一套窗口显示。
+    fn poll_popup_requests(self: &Rc<Self>) {
+        let path = self
+            .data_dir
+            .join(reminder_core::instant::POPUP_REQUEST_FILE);
+        let requests = reminder_core::instant::take_popup_requests(&path);
+        for request in requests {
+            self.open_instant(&request.title, &request.body);
+        }
+    }
+
+    /// 命令行或外部工具要求马上弹一次。不写入提醒列表，关掉就结束。
+    fn open_instant(self: &Rc<Self>, title: &str, body: &str) {
+        let notice = instant_notice(title, body, false, 0);
+        self.send_fallback_notification(&notice);
+        self.log.log("INFO", &format!("立即弹窗：{title}"));
+        self.open_popup(notice);
     }
 
     fn tick_clock(&self) {
@@ -5392,4 +5473,406 @@ fn popup_window(
             .with_decorations(false);
     }
     attributes
+}
+
+/// 把一条提醒的可见字段写进弹窗。到期弹窗和命令行立即弹窗走这里，避免两套文案。
+fn apply_notice_fields(
+    popup: &PopupWindow,
+    notice: &Notice,
+    custom_minutes: u32,
+    repeat_minutes: u32,
+    stack: i32,
+) {
+    popup.set_ui_font(ui_font().into());
+    popup.set_window_title(format!("提醒 — {}", notice.title).into());
+    popup.set_heading(notice.title.clone().into());
+    popup.set_body(notice.body.clone().into());
+    popup.set_when_text(notice.when_text.clone().into());
+    popup.set_note(notice.note.clone().into());
+    popup.set_is_snooze(notice.snooze);
+    popup.set_kind_label(notice.kind_label.clone().into());
+    popup.set_tag_text(notice.tag.clone().into());
+    popup.set_tag_color(tag_color_of(&notice.tag));
+    popup.set_priority_kind(notice.priority_kind.clone().into());
+    popup.set_priority_text(notice.priority_label.clone().into());
+    // 稍后次数：有上限才显示剩余，用完则整块收起、只留「知道了」。
+    popup.set_snooze_blocked(notice.snooze_left == Some(0));
+    popup.set_snooze_left(
+        match notice.snooze_left {
+            Some(left) => format!("还能稍后 {left} 次"),
+            None => String::new(),
+        }
+        .into(),
+    );
+    popup.set_custom_minutes(custom_minutes.to_string().into());
+    popup.set_custom_error("".into());
+    if let Some(action) = &notice.action {
+        popup.set_action_label(action.button_label().into());
+        popup.set_action_text(
+            format!("点一下会{}：{}", action.button_label(), action.summary()).into(),
+        );
+    } else {
+        popup.set_action_label("".into());
+        popup.set_action_text("".into());
+    }
+    popup.set_kicker(
+        if notice.snooze {
+            format!("稍后提醒 · 第 {} 次", notice.snooze_count.saturating_add(1))
+        } else {
+            "提醒".into()
+        }
+        .into(),
+    );
+    popup.set_stack_count(stack);
+    popup.set_repeat_minutes(i32::try_from(repeat_minutes).unwrap_or(0));
+}
+
+/// 一条不落库的立即弹窗。`snooze_count` 沿用到期弹窗的算法：再次出现时显示「第 N 次」。
+fn instant_notice(title: &str, body: &str, snooze: bool, snooze_count: u32) -> Notice {
+    let now = Local::now();
+    Notice {
+        id: String::new(),
+        title: title.to_string(),
+        body: body.to_string(),
+        when_text: format_point(now, now, false),
+        note: String::new(),
+        sound_enabled: true,
+        sound_path: String::new(),
+        snooze,
+        snooze_count,
+        kind_label: "立即".into(),
+        late: false,
+        missed: 0,
+        tag: String::new(),
+        priority_label: String::new(),
+        priority_kind: "normal".into(),
+        urgent: false,
+        snooze_left: None,
+        action: None,
+        instant: true,
+    }
+}
+
+struct InstantLive {
+    round: u32,
+    timers: Vec<slint::Timer>,
+    player: Player,
+    repeat_minutes: u32,
+    custom_minutes: u32,
+    placement: Placement,
+    title: String,
+    body: String,
+    log: Arc<Logger>,
+}
+
+/// 没有界面在跑时，由 `--popup-run` 直接打开同一个弹窗组件，直到用户关掉。
+///
+/// 窗口、稍后提醒和铃声都挂在本函数的局部变量上。返回前清掉定时器再丢掉窗口，
+/// 进程退出后不会留下还在响的定时器或没关的窗口。
+pub fn run_instant_popup(title: &str, body: &str) -> Result<(), String> {
+    let result = run_instant_popup_inner(title, body);
+    match &result {
+        Ok(()) => mark_popup_done("ok"),
+        Err(error) => mark_popup_done(&format!("error: {error}")),
+    }
+    result
+}
+
+fn run_instant_popup_inner(title: &str, body: &str) -> Result<(), String> {
+    let data_dir = reminder_core::default_data_dir();
+    let _ = fs::create_dir_all(&data_dir);
+    let settings = load_settings(&settings_path(&data_dir));
+    let log = Arc::new(Logger::open(data_dir.join("app.log")));
+    log.log("INFO", &format!("立即弹窗：{title}"));
+
+    select_backend()?;
+    // (0,0) 只是为了让窗口以隐藏状态创建，显示前会挪到目标屏幕。
+    PENDING_POPUP_POS.with(|slot| slot.set(Some((0, 0))));
+    let popup = match PopupWindow::new() {
+        Ok(popup) => popup,
+        Err(error) => {
+            PENDING_POPUP_POS.with(|slot| slot.set(None));
+            return Err(format!("无法创建提醒弹窗：{error}"));
+        }
+    };
+    let notice = instant_notice(title, body, false, 0);
+    apply_instant_theme(&popup, settings.theme);
+    let placement = Placement {
+        stack: 0,
+        logical_w: 440,
+        logical_h: 584,
+        on_top: true,
+        prefer_cursor: true,
+        screen_mode: settings.popup_screen,
+        remembered: settings.popup_screen_anchor,
+    };
+    apply_notice_fields(
+        &popup,
+        &notice,
+        settings.snooze_minutes,
+        settings.repeat_minutes,
+        1,
+    );
+    place_window(popup.window(), placement);
+    popup
+        .show()
+        .map_err(|error| format!("无法显示提醒弹窗：{error}"))?;
+    place_window(popup.window(), placement);
+    pin_popup(popup.window());
+    focus_window(popup.window());
+    mark_popup_ready();
+    notify_instant(title, body, notice.when_text.as_str());
+
+    let player = Player::start(log.clone());
+    if let Err(error) = player.play_reminder(true, "") {
+        log.log("WARN", &format!("立即弹窗铃声未播放：{error}"));
+    }
+    let live = Rc::new(RefCell::new(InstantLive {
+        round: 0,
+        timers: Vec::new(),
+        player,
+        repeat_minutes: settings.repeat_minutes,
+        custom_minutes: settings.snooze_minutes,
+        placement,
+        title: title.to_string(),
+        body: body.to_string(),
+        log: log.clone(),
+    }));
+    let weak = popup.as_weak();
+    popup.on_dismiss({
+        let live = live.clone();
+        let weak = weak.clone();
+        move || shutdown_instant(&live, &weak)
+    });
+    popup.window().on_close_requested({
+        let live = live.clone();
+        let weak = weak.clone();
+        move || {
+            shutdown_instant(&live, &weak);
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    popup.on_snooze({
+        let live = live.clone();
+        let weak = weak.clone();
+        move |minutes| {
+            let minutes = u32::try_from(minutes).unwrap_or(0).max(1);
+            arm_instant_snooze(&live, &weak, minutes);
+        }
+    });
+    popup.on_snooze_custom({
+        let live = live.clone();
+        let weak = weak.clone();
+        let popup_weak = popup.as_weak();
+        move |text| match reminder_core::cli::parse_duration_minutes(text.as_str()) {
+            Ok(minutes) => arm_instant_snooze(&live, &weak, minutes.max(1)),
+            Err(error) => {
+                if let Some(popup) = popup_weak.upgrade() {
+                    popup.set_custom_error(error.into());
+                }
+            }
+        }
+    });
+    popup.on_snooze_tomorrow({
+        let live = live.clone();
+        let weak = weak.clone();
+        move || {
+            let now = Local::now();
+            let minutes =
+                u32::try_from(minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 })
+                    .unwrap_or(5)
+                    .max(1);
+            arm_instant_snooze(&live, &weak, minutes);
+        }
+    });
+    popup.on_open_main({
+        let log = log.clone();
+        move || {
+            if let Err(error) = crate::popup_cmd::focus_or_launch_main() {
+                log.log("WARN", &format!("打开主窗口失败：{error}"));
+            }
+        }
+    });
+    arm_instant_repeat(&live, &weak);
+    arm_instant_reposition(weak.clone(), placement);
+    if let Some(ms) = autoclose_ms() {
+        let live = live.clone();
+        let weak = weak.clone();
+        slint::Timer::single_shot(Duration::from_millis(ms), move || {
+            shutdown_instant(&live, &weak);
+        });
+    }
+
+    slint::run_event_loop().map_err(|error| format!("弹窗事件循环退出：{error}"))?;
+    live.borrow_mut().timers.clear();
+    drop(popup);
+    drop(live);
+    Ok(())
+}
+
+fn shutdown_instant(live: &Rc<RefCell<InstantLive>>, weak: &Weak<PopupWindow>) {
+    live.borrow_mut().timers.clear();
+    if let Some(popup) = weak.upgrade() {
+        let _ = popup.hide();
+    }
+    let _ = slint::quit_event_loop();
+}
+
+fn arm_instant_snooze(live: &Rc<RefCell<InstantLive>>, weak: &Weak<PopupWindow>, minutes: u32) {
+    {
+        let mut guard = live.borrow_mut();
+        guard.timers.clear();
+        guard.round = guard.round.saturating_add(1);
+        guard
+            .log
+            .log("INFO", &format!("立即弹窗稍后 {minutes} 分钟"));
+    }
+    if let Some(popup) = weak.upgrade() {
+        let _ = popup.hide();
+    }
+    let live = live.clone();
+    let weak = weak.clone();
+    slint::Timer::single_shot(
+        Duration::from_secs(u64::from(minutes.max(1)) * 60),
+        move || {
+            let (round, custom, repeat, placement, title, body) = {
+                let guard = live.borrow();
+                (
+                    guard.round,
+                    guard.custom_minutes,
+                    guard.repeat_minutes,
+                    guard.placement,
+                    guard.title.clone(),
+                    guard.body.clone(),
+                )
+            };
+            let Some(popup) = weak.upgrade() else {
+                return;
+            };
+            // snooze_count 比轮次少 1，套用到期弹窗「第 count+1 次」的文案。
+            let notice = instant_notice(&title, &body, true, round.saturating_sub(1));
+            apply_notice_fields(&popup, &notice, custom, repeat, 1);
+            place_window(popup.window(), placement);
+            if popup.show().is_err() {
+                return;
+            }
+            place_window(popup.window(), placement);
+            pin_popup(popup.window());
+            focus_window(popup.window());
+            let _ = live.borrow().player.play_reminder(true, "");
+            notify_instant(&title, &body, notice.when_text.as_str());
+            arm_instant_repeat(&live, &weak);
+            arm_instant_reposition(weak, placement);
+        },
+    );
+}
+
+fn arm_instant_repeat(live: &Rc<RefCell<InstantLive>>, weak: &Weak<PopupWindow>) {
+    let minutes = live.borrow().repeat_minutes;
+    if minutes == 0 {
+        return;
+    }
+    let timer = slint::Timer::default();
+    let live_timer = live.clone();
+    let weak = weak.clone();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(u64::from(minutes) * 60),
+        move || {
+            if let Some(popup) = weak.upgrade() {
+                focus_window(popup.window());
+                pin_popup(popup.window());
+            }
+            let guard = live_timer.borrow();
+            guard.log.log("INFO", "立即弹窗未关闭，再次响铃");
+            let _ = guard.player.play_reminder(true, "");
+        },
+    );
+    live.borrow_mut().timers.push(timer);
+}
+
+fn arm_instant_reposition(weak: Weak<PopupWindow>, placement: Placement) {
+    for delay in [80u64, 280] {
+        let weak = weak.clone();
+        slint::Timer::single_shot(Duration::from_millis(delay), move || {
+            if let Some(popup) = weak.upgrade() {
+                place_window(popup.window(), placement);
+                pin_popup(popup.window());
+            }
+        });
+    }
+}
+
+fn apply_instant_theme(popup: &PopupWindow, mode: ThemeMode) {
+    let dark = match mode {
+        ThemeMode::Light => false,
+        ThemeMode::Dark => true,
+        ThemeMode::System => crate::system_theme::detect_dark(),
+    };
+    Theme::get(popup).set_dark(dark);
+}
+
+fn notify_instant(title: &str, body: &str, when_text: &str) {
+    if !crate::notify::enabled() {
+        return;
+    }
+    let title = title.to_string();
+    let body = if body.trim().is_empty() {
+        when_text.to_string()
+    } else {
+        body.to_string()
+    };
+    let _ = thread::Builder::new()
+        .name("popup-notify".into())
+        .spawn(move || {
+            let _ = crate::notify::send(&title, &body);
+        });
+}
+
+fn autoclose_ms() -> Option<u64> {
+    let text = std::env::var("REMINDER_POPUP_AUTOCLOSE_MS").ok()?;
+    let ms = text.parse::<u64>().ok()?;
+    (ms > 0).then_some(ms)
+}
+
+fn mark_popup_ready() {
+    let Ok(path) = std::env::var("REMINDER_POPUP_READY_FILE") else {
+        return;
+    };
+    let _ = fs::write(path, std::process::id().to_string());
+}
+
+fn mark_popup_done(text: &str) {
+    let Ok(path) = std::env::var("REMINDER_POPUP_DONE_FILE") else {
+        return;
+    };
+    let _ = fs::write(path, text);
+}
+
+#[cfg(test)]
+mod instant_popup_fields {
+    use super::*;
+
+    #[test]
+    fn instant_notice_fills_the_same_popup_fields() {
+        i_slint_backend_testing::init_no_event_loop();
+        let popup = PopupWindow::new().expect("弹窗应能构造");
+        let notice = instant_notice("构建完成", "流水线已通过", false, 0);
+        apply_notice_fields(&popup, &notice, 10, 5, 1);
+        assert_eq!(popup.get_heading().as_str(), "构建完成");
+        assert_eq!(popup.get_body().as_str(), "流水线已通过");
+        assert_eq!(popup.get_window_title().as_str(), "提醒 — 构建完成");
+        assert_eq!(popup.get_kicker().as_str(), "提醒");
+        assert!(popup.get_when_text().starts_with("今天 "));
+        assert!(!popup.get_snooze_blocked());
+        assert_eq!(popup.get_custom_minutes().as_str(), "10");
+        assert_eq!(popup.get_repeat_minutes(), 5);
+        assert_eq!(popup.get_stack_count(), 1);
+        assert!(notice.instant);
+
+        let again = instant_notice("构建完成", "流水线已通过", true, 0);
+        apply_notice_fields(&popup, &again, 10, 5, 1);
+        assert_eq!(popup.get_kicker().as_str(), "稍后提醒 · 第 1 次");
+        assert!(popup.get_is_snooze());
+    }
 }

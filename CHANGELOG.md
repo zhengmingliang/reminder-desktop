@@ -3,6 +3,12 @@
 本文件记录每个版本对用户可见的变化。版本号以 `core/Cargo.toml` 为准（`app/Cargo.toml` 必须同步，
 `cargo test -p reminder-core` 里有一条测试会拦住只改一边的情况）。
 
+## 未发布
+
+### 新增
+
+- **立即弹窗**：`reminder --popup --title … --body …`（或 `reminder popup …`）马上弹出与到点提醒相同的原生窗口，命令不等待关闭。界面已在运行时把请求交给它显示。`reminder --mcp` 用标准输入输出提供同名工具，供外部程序在任务完成时强提醒。说明见 `docs/instant-popup.md`。
+
 ## v1.1.0
 
 这一版把「个人提醒」补成了能天天用的工具：可分辨的处理状态、标签、多选、回收站、勿扰时段、

@@ -7,6 +7,8 @@ pub mod cli;
 pub mod cmd;
 pub mod hotkey;
 pub mod ics;
+pub mod instant;
+pub mod mcp;
 pub mod model;
 pub mod schedule;
 pub mod settings;

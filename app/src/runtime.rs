@@ -41,6 +41,9 @@ pub struct Notice {
     pub snooze_left: Option<u32>,
     /// 到期时可以顺手做的一件事；None 表示弹窗上不出现动作按钮。
     pub action: Option<reminder_core::ReminderAction>,
+    /// 命令行 / MCP 当场弹出的提醒，背后没有一条已保存的提醒。
+    /// 稍后提醒会另存一条延迟提醒，而不是去改一条不存在的记录。
+    pub instant: bool,
 }
 
 /// 播放失败后的重试退避：1 分钟、2 分钟、4 分钟，封顶 5 分钟。
@@ -349,6 +352,7 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
         urgent: reminder.priority.breaks_dnd(),
         snooze_left: reminder.snooze_remaining(),
         action: reminder.action.clone(),
+        instant: false,
     }
 }
 
@@ -376,6 +380,7 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         urgent: reminder.priority.breaks_dnd(),
         snooze_left: reminder.snooze_remaining(),
         action: reminder.action.clone(),
+        instant: false,
     }
 }
 

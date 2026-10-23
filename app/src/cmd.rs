@@ -296,10 +296,12 @@ fn print_usage() {
   reminder import <文件>                        导入 JSON 导出或 .ics 日历（合并，不覆盖）
   reminder backup                                立即备份一份
   reminder help                                  显示这段说明
+  reminder --popup --title <标题> [--body <正文>] 马上弹出原生提醒，命令不等待关闭
+  reminder --mcp                                 标准输入输出上的 popup 工具
 
 序号以 `list` 的输出为准（默认只列还会响的）；暂停中的、已触发的、回收站里的用 id 前缀指。
 id 可以只写前几位。写操作需要先退出正在运行的界面。
-直接运行 reminder 打开界面。"
+直接运行 reminder 打开界面。立即弹窗与 MCP 的参数见 docs/instant-popup.md。"
     );
 }
 
