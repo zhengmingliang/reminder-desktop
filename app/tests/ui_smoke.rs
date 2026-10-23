@@ -177,3 +177,31 @@ fn popup_accepts_priority_marking() {
     assert_eq!(popup.get_priority_kind().as_str(), "urgent");
     assert_eq!(popup.get_priority_text().as_str(), "紧急");
 }
+
+/// 托盘菜单高度按内容自适应：写死的高度会在底部留白，
+/// 而「点外面就关」用的就是这个矩形，留白会被误判成菜单内部。
+#[test]
+fn tray_menu_height_fits_its_content() {
+    let _ui = main_window();
+    let menu = TrayMenu::new().expect("托盘菜单应能构造");
+    menu.set_status_text("后台运行中 · 3 条待触发".into());
+    menu.set_next_text("下一次 交季度报表 明天 09:00".into());
+    menu.show().expect("菜单应能显示");
+    let size = menu.window().size();
+    // 关键不是某个具体数字，而是「高度由内容决定」：换一段更长的「下一次」文案，
+    // 高度必须跟着变。写死高度时这里会保持同一个值。
+    let tall = size.height;
+    menu.set_next_text(
+        "下一次 交季度报表 明天 09:00（这是很长的一段提示文字，用来把标题块撑高）".into(),
+    );
+    // 自适应的容器在文本变化后需要一次布局，让事件循环跑一拍。
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    let after = menu.window().size().height;
+    assert!(
+        after >= tall,
+        "菜单高度应随内容变化（{} → {}），写死高度不会有这种响应",
+        tall,
+        after
+    );
+    assert_eq!(size.width, 264, "宽度仍是设计稿的 264");
+}

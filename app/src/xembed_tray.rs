@@ -551,7 +551,10 @@ fn icon_rect(conn: &RustConnection, root: u32, window: u32) -> (i32, i32, i32, i
 
 /// 托盘菜单的逻辑尺寸，和设计稿一致（264 宽）。菜单窗口和定位共用这两个值。
 pub const MENU_W: i32 = 264;
-pub const MENU_H: i32 = 292;
+/// 菜单高度的估算值：只用于「窗口建好之前先算落点」。
+/// 真实高度由内容决定，菜单显示后会回读真实尺寸并重算位置与外部点击矩形。
+/// 实测约 300 逻辑像素（含「下一次」那一行），这里取整到一个稳定值。
+pub const MENU_H: i32 = 300;
 
 /// Select the monitor containing the tray icon, in virtual-desktop physical coordinates.
 pub fn anchor_on_monitor(

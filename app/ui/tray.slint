@@ -102,7 +102,10 @@ export component TrayMenu inherits Window {
     no-frame: true;
     always-on-top: true;
     width: 264px;
-    height: 292px;
+    // 高度按内容自适应：写死 292 会在底部留一大块空白，
+    // 而外部点击判定用的就是这个矩形，空白区也会被当成「菜单内」，
+    // 结果点菜单下方那片空白不会关菜单。
+    height: self.preferred-height;
     background: Theme.surface;
     default-font-family: root.ui-font;
 

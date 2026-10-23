@@ -4571,6 +4571,8 @@ impl Session {
             .max(1.0) as f32;
         let menu_w = (xembed_tray::MENU_W as f32 * scale).round() as i32;
         let menu_h = (xembed_tray::MENU_H as f32 * scale).round() as i32;
+        // 高度按内容自适应：先给一个估算值供下面算落点，显示之后再回读真实高度，
+        // 免得外部点击判定用的矩形比可见菜单大一圈。
         menu.window()
             .set_size(slint::PhysicalSize::new(menu_w as u32, menu_h as u32));
         let (x, y) = xembed_tray::tray_menu_origin(&anchor, menu_w, menu_h);
@@ -4579,20 +4581,32 @@ impl Session {
         if menu.show().is_err() {
             return;
         }
+        // 菜单高度是自适应的，上面用的 menu_h 只是估算。等第一帧布局完成再回读真实尺寸：
+        // 位置要按真实高度重算（底边贴边时尤其明显），外部点击判定也要用真实矩形，
+        // 否则点菜单下方那一截空白不会关菜单。
         let placed = menu.as_weak();
+        let session = self.clone();
         slint::Timer::single_shot(Duration::from_millis(0), move || {
-            if let Some(menu) = placed.upgrade() {
-                menu.window().set_position(position);
-            }
+            let Some(menu) = placed.upgrade() else {
+                return;
+            };
+            let actual = menu.window().size().to_logical(scale);
+            let actual_w = (actual.width.round() as i32).max(1);
+            let actual_h = (actual.height.round() as i32).max(1);
+            // 用真实高度重算落点：贴到屏幕底边时菜单会向上翻。
+            let (x, y) = xembed_tray::tray_menu_origin(&anchor, actual_w, actual_h);
+            menu.window()
+                .set_position(slint::PhysicalPosition::new(x, y));
+            // 抓指针要按真实矩形来，跟上面的重算保持同一组坐标。
+            *session.menu_watch.borrow_mut() =
+                crate::menu_watch::watch(crate::menu_watch::MenuRect {
+                    x,
+                    y,
+                    width: actual_w,
+                    height: actual_h,
+                });
         });
         *self.menu.borrow_mut() = Some(menu);
-        // 菜单是 override-redirect 弹窗，收不到「点外面」的事件，只能自己抓指针。
-        *self.menu_watch.borrow_mut() = crate::menu_watch::watch(crate::menu_watch::MenuRect {
-            x,
-            y,
-            width: menu_w,
-            height: menu_h,
-        });
     }
 
     fn close_tray_menu(&self) {
