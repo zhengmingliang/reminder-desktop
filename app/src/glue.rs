@@ -3196,9 +3196,12 @@ impl Session {
         };
         let now = Local::now();
         let now_ms = now.timestamp_millis();
-        let search = self.search.borrow().to_lowercase();
+        let search_raw = self.search.borrow().clone();
+        let search = search_raw.to_lowercase();
         let filter = ui.get_list_filter().to_string();
         let trash_mode = ui.get_trash_mode();
+        // 排列方式决定分组键，列表和空态说明都要用。
+        let by_time = self.sort_mode.get() == SortMode::Time;
         let store = lock_store(&self.store);
         // 回收站里的条目不参与任何计数、概览与调度展示。
         let active: Vec<Reminder> = store
@@ -3349,7 +3352,6 @@ impl Session {
                 })
                 .collect()
         } else {
-            let by_time = self.sort_mode.get() == SortMode::Time;
             let mut items: Vec<&Reminder> = active
                 .iter()
                 .filter(|item| filter == "all" || group_key(item, by_time, now) == filter)
@@ -3472,17 +3474,15 @@ impl Session {
         ui.set_records(ModelRc::new(VecModel::from(record_list)));
         ui.set_list_empty(visible == 0);
         ui.set_empty_text(
-            if trash_mode {
-                if trash_total == 0 {
-                    "回收站是空的。删除的提醒会先放在这里，可随时恢复。"
-                } else {
-                    "没有匹配的提醒"
-                }
-            } else if total == 0 {
-                "还没有提醒。点击「新建提醒」创建第一条。"
-            } else {
-                "没有匹配的提醒"
-            }
+            empty_list_text(
+                trash_mode,
+                trash_total,
+                total,
+                &search_raw,
+                tag_filter.as_deref(),
+                &filter,
+                by_time,
+            )
             .into(),
         );
         ui.set_count_text(visible.to_string().into());
@@ -5759,6 +5759,60 @@ fn popup_window(
     attributes
 }
 
+/// 列表为空时给一句说得清原因的提示。
+///
+/// 以前只有「没有匹配的提醒」——用户不知道是搜索、标签还是分组在筛，
+/// 只能挨个试。这里把正在生效的条件列出来，并给出对应的解除办法。
+fn empty_list_text(
+    trash_mode: bool,
+    trash_total: usize,
+    total: usize,
+    search: &str,
+    tag_filter: Option<&str>,
+    filter: &str,
+    by_time: bool,
+) -> String {
+    if trash_mode {
+        return if trash_total == 0 {
+            "回收站是空的。删除的提醒会先放在这里，可随时恢复。".to_string()
+        } else {
+            "回收站里没有匹配的提醒，换个关键字试试。".to_string()
+        };
+    }
+    if total == 0 {
+        return "还没有提醒。点击「新建提醒」创建第一条。".to_string();
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    let trimmed = search.trim();
+    if !trimmed.is_empty() {
+        reasons.push(format!("搜索“{trimmed}”"));
+    }
+    if let Some(tag) = tag_filter {
+        reasons.push(format!("标签“{tag}”"));
+    }
+    if filter != "all" {
+        reasons.push(format!("分组“{}”", group_label(filter, by_time)));
+    }
+    if reasons.is_empty() {
+        return "没有匹配的提醒".to_string();
+    }
+    let mut hints: Vec<&str> = Vec::new();
+    if !trimmed.is_empty() {
+        hints.push("按 Esc 或点「清空」");
+    }
+    if tag_filter.is_some() {
+        hints.push("点标签名取消筛选");
+    }
+    if filter != "all" {
+        hints.push("点分组标题恢复全部");
+    }
+    format!(
+        "没有匹配的提醒：{}。{}",
+        reasons.join("、"),
+        hints.join("，")
+    )
+}
+
 /// 把一条提醒的可见字段写进弹窗。到期弹窗和命令行立即弹窗走这里，避免两套文案。
 fn apply_notice_fields(
     popup: &PopupWindow,
@@ -6226,6 +6280,47 @@ mod instant_popup_fields {
             priority_text: String::new().into(),
             priority_kind: String::new().into(),
         }
+    }
+
+    /// 空态提示要说出是谁在筛，并给出对应的解除办法。
+    #[test]
+    fn empty_list_text_explains_what_is_filtering() {
+        // 回收站：空与不空两种说法。
+        assert!(empty_list_text(true, 0, 0, "", None, "all", false).starts_with("回收站是空的"));
+        assert!(empty_list_text(true, 3, 0, "", None, "all", false).contains("没有匹配"));
+
+        // 一条都没有：引导去新建，不谈筛选。
+        assert!(empty_list_text(false, 0, 0, "", None, "all", false).contains("新建提醒"));
+
+        // 只有搜索：说出关键字，并提示 Esc / 清空。
+        let text = empty_list_text(false, 0, 5, "报表", None, "all", false);
+        assert!(text.contains("搜索“报表”"), "{text}");
+        assert!(text.contains("Esc"), "{text}");
+
+        // 只有标签筛选：说标签，提示点标签取消。
+        let text = empty_list_text(false, 0, 5, "", Some("工作"), "all", false);
+        assert!(text.contains("标签“工作”"), "{text}");
+        assert!(text.contains("点标签名"), "{text}");
+
+        // 只有分组筛选：分组名要按当前排列方式翻译成人话。
+        let text = empty_list_text(false, 0, 5, "", None, "pending", false);
+        assert!(text.contains("分组“即将触发”"), "{text}");
+        let text = empty_list_text(false, 0, 5, "", None, "tomorrow", true);
+        assert!(text.contains("分组“明天”"), "{text}");
+
+        // 三样一起生效：全列出来，提示也齐。
+        let text = empty_list_text(false, 0, 5, " 报表 ", Some("工作"), "pending", false);
+        assert!(text.contains("搜索“报表”"), "{text}");
+        assert!(text.contains("标签“工作”"), "{text}");
+        assert!(text.contains("分组“即将触发”"), "{text}");
+        assert!(text.contains("Esc"), "{text}");
+        assert!(text.contains("点分组标题"), "{text}");
+
+        // 什么都没筛：保持原来的那句话。
+        assert_eq!(
+            empty_list_text(false, 0, 5, "", None, "all", false),
+            "没有匹配的提醒"
+        );
     }
 
     #[test]

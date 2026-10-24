@@ -1650,7 +1650,9 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                     if root.rows.length == 0 : Text {
-                                        height: 80px;
+                                        // 说明在变长（要列出筛选条件），不能再写死高度，
+                                        // 不然条件一多就被裁掉；给个下限保住空态的视觉分量。
+                                        min-height: 80px;
                                         text: root.empty-text;
                                         font-size: 13px;
                                         color: Theme.text3;
