@@ -567,6 +567,25 @@ mod tests {
         );
     }
 
+    /// 界面的 Home / End 直接派发一个超出列表长度的步长，靠这里的截断落到首尾。
+    /// 步长取 100 万，远大于 5000 条的上限，任何合法列表都不会溢出。
+    #[test]
+    fn move_selection_lands_on_both_ends_for_huge_steps() {
+        assert_eq!(
+            move_selection(3, Some(1), -1_000_000),
+            Some(0),
+            "Home 落到第一条"
+        );
+        assert_eq!(
+            move_selection(3, Some(1), 1_000_000),
+            Some(2),
+            "End 落到最后一条"
+        );
+        // 单条列表同样安全。
+        assert_eq!(move_selection(1, Some(0), 1_000_000), Some(0));
+        assert_eq!(move_selection(1, Some(0), -1_000_000), Some(0));
+    }
+
     #[test]
     fn format_row_and_detail_read_well() {
         let mut a = item("交季度报表", "30");

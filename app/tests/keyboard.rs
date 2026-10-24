@@ -82,6 +82,50 @@ fn arrow_keys_reach_list_callbacks() {
     assert_eq!(*opens.borrow(), 1, "有下一条时回车应打开");
 }
 
+/// Home / End 跳到首尾，PageUp / PageDown 按 page-step 翻页。
+/// 边界截断在 core::move_selection 里有单测，这里只验证按键派发到的步长。
+#[test]
+fn home_end_and_page_keys_dispatch_expected_steps() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    ui.set_rows(ModelRc::new(VecModel::from(vec![
+        row("a", "第一条"),
+        row("b", "第二条"),
+    ])));
+    ui.show().unwrap();
+
+    let moves = Rc::new(RefCell::new(Vec::new()));
+    {
+        let moves = moves.clone();
+        ui.on_list_move(move |delta| moves.borrow_mut().push(delta));
+    }
+    let window = ui.window();
+    ui.invoke_take_key_focus();
+    let press = |text: slint::SharedString| {
+        window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    };
+
+    press(slint::platform::Key::PageDown.into());
+    press(slint::platform::Key::PageUp.into());
+    press(slint::platform::Key::Home.into());
+    press(slint::platform::Key::End.into());
+    assert_eq!(
+        *moves.borrow(),
+        vec![5, -5, -1_000_000, 1_000_000],
+        "翻页与首尾要派发到对应的步长"
+    );
+
+    // 页步可调：改小后 PageDown 跟着变小。
+    ui.set_page_step(2);
+    press(slint::platform::Key::PageDown.into());
+    assert_eq!(
+        moves.borrow().last().copied(),
+        Some(2),
+        "page-step 应能调小"
+    );
+}
+
 /// 侧栏列表只要拿到键盘焦点，方向键就归它——不管右侧停在概览还是编辑页。
 ///
 /// 之前用 `main-view == "overview"` 当开关，点过任意一条就切到 "edit"，

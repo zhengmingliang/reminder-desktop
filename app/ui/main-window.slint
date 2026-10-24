@@ -963,6 +963,8 @@ export component MainWindow inherits Window {
     // 列表有没有拿到键盘焦点。只有它为真时 ↑↓ / Enter / Del / Space 才生效，
     // 底部提示条据此决定是亮着还是压暗，用户一眼能看出快捷键此刻能不能用。
     property <bool> list-focused: list-scope.has-focus;
+    // PageUp / PageDown 一次跨几行：列表一屏约十来行，5 步进够快又不至于跳过头。
+    in-out property <int> page-step: 5;
 
     // ── 键盘焦点 ──
     // Slint 不会替窗口挑一个初始焦点项：焦点项为空时按键会被整条丢掉，
@@ -1236,6 +1238,12 @@ export component MainWindow inherits Window {
                             if (!list-scope.has-focus) { return reject; }
                             if (event.text == Key.DownArrow) { root.list-move(1); return accept; }
                             if (event.text == Key.UpArrow) { root.list-move(-1); return accept; }
+                            // 翻页与跳首尾：一屏约十来行，按 5 步进既够快又不至于跳过头。
+                            // Home/End 直接给到列表上限以外的步长，move_selection 会截到边界。
+                            if (event.text == Key.PageDown) { root.list-move(root.page-step); return accept; }
+                            if (event.text == Key.PageUp) { root.list-move(-root.page-step); return accept; }
+                            if (event.text == Key.Home) { root.list-move(-1000000); return accept; }
+                            if (event.text == Key.End) { root.list-move(1000000); return accept; }
                             if (event.text == Key.Return && root.has-next) { root.list-open(); return accept; }
                             if (event.text == Key.Delete && root.list-selected != "") { root.list-remove(); return accept; }
                             if (event.text == Key.Space && root.list-selected != "") { root.list-toggle(); return accept; }
