@@ -3870,6 +3870,19 @@ impl Session {
             );
             timers.push(timer);
         }
+        // 推荐值定时重算：弹窗挂久了，旧的「现在几点」和推荐时刻都会失效。
+        let weak_suggestion = popup.as_weak();
+        let suggestion_timer = slint::Timer::default();
+        suggestion_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(SUGGESTION_REFRESH_SECS),
+            move || {
+                if let Some(popup) = weak_suggestion.upgrade() {
+                    apply_suggestion(&popup);
+                }
+            },
+        );
+        timers.push(suggestion_timer);
         self.play_notice_sound(notice.sound_enabled, &notice.sound_path);
         self.popups.borrow_mut().push(PopupSlot {
             id,
@@ -5767,12 +5780,22 @@ fn apply_notice_fields(
     );
     popup.set_stack_count(stack);
     popup.set_repeat_minutes(i32::try_from(repeat_minutes).unwrap_or(0));
-    // 「下次再提醒」的推荐值按开弹窗那一刻算；弹窗挂着不动时文案会略微过时，
-    // 真正点下去时回调里会按当时的时间重算一次。
+    apply_suggestion(&popup);
+}
+
+/// 刷新弹窗里「下次再提醒」的推荐值与计算依据。
+///
+/// 光在创建时算一次是不够的：弹窗可能挂在屏幕上几十分钟（未确认还会再响），
+/// 期间「现在几点」在变，推荐出来的钟点也会跟着过期——比如 23:50 推荐「明天 09:00」，
+/// 等到 00:10 再看，那个 09:00 已经是过去了。所以创建时和之后每隔一段时间都要重算。
+fn apply_suggestion(popup: &PopupWindow) {
     let suggestion = reminder_core::suggest_next_point(Local::now());
     popup.set_next_time_label(suggestion.label.into());
     popup.set_next_time_basis(suggestion.basis.into());
 }
+
+/// 推荐值多久重算一次。30 秒足够跟上「刚刚跨过整点」这类变化，又不会频繁触发界面刷新。
+const SUGGESTION_REFRESH_SECS: u64 = 30;
 
 /// 一条不落库的立即弹窗。`snooze_count` 沿用到期弹窗的算法：再次出现时显示「第 N 次」。
 fn instant_notice(title: &str, body: &str, snooze: bool, snooze_count: u32) -> Notice {
@@ -5938,6 +5961,8 @@ fn run_instant_popup_inner(title: &str, body: &str) -> Result<(), String> {
     });
     arm_instant_repeat(&live, &weak);
     arm_instant_reposition(weak.clone(), placement);
+    // 立即弹窗也会挂在屏幕上等着，推荐值定时重算，免得显示一个已经过去的时刻。
+    arm_suggestion_refresh(&live, &weak);
     if let Some(ms) = autoclose_ms() {
         let live = live.clone();
         let weak = weak.clone();
@@ -6008,6 +6033,25 @@ fn arm_instant_snooze(live: &Rc<RefCell<InstantLive>>, weak: &Weak<PopupWindow>,
             arm_instant_reposition(weak, placement);
         },
     );
+}
+
+/// 给弹窗挂一个定时重算推荐值的定时器，跟其它定时器一起随槽位 drop。
+///
+/// 只刷新界面上那一行文案，不动提醒本身：推荐值只是「点下去时会用多少分钟」，
+/// 真正的分钟数在点下去时按当时时间现算。
+fn arm_suggestion_refresh(live: &Rc<RefCell<InstantLive>>, weak: &Weak<PopupWindow>) {
+    let weak = weak.clone();
+    let timer = slint::Timer::default();
+    timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_secs(SUGGESTION_REFRESH_SECS),
+        move || {
+            if let Some(popup) = weak.upgrade() {
+                apply_suggestion(&popup);
+            }
+        },
+    );
+    live.borrow_mut().timers.push(timer);
 }
 
 fn arm_instant_repeat(live: &Rc<RefCell<InstantLive>>, weak: &Weak<PopupWindow>) {
