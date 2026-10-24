@@ -3428,7 +3428,7 @@ impl Session {
             *self.selected.borrow_mut() = None;
             String::new()
         };
-        ui.set_list_selected(keep.into());
+        ui.set_list_selected(keep.clone().into());
         // 顶栏「下一次」胶囊不能在回收站里指向已删除条目。
         ui.set_has_next(!trash_mode && visible > 0);
         // 概览的「今天时间线」「最近记录」也用真实数据（不含回收站）。
@@ -3453,7 +3453,16 @@ impl Session {
             })
             .collect();
         drop(store);
+        // 选中行的纵向偏移要跟着最终列表走：条目增删、筛选变化都会让它挪位。
+        let selected_offset = if keep.is_empty() {
+            -1.0
+        } else {
+            rows.iter()
+                .position(|row| row.id.as_str() == keep.as_str())
+                .map_or(-1.0, |index| selected_row_offset(&rows, index))
+        };
         sync_rows(&self.rows, rows);
+        ui.set_list_scroll_target(selected_offset);
         ui.set_timeline(ModelRc::new(VecModel::from(timeline_rows)));
         let missed = timeline
             .iter()
@@ -5019,6 +5028,26 @@ fn lock_store(store: &Mutex<Store>) -> std::sync::MutexGuard<'_, Store> {
     store.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+/// 选中行在列表内容里的纵向偏移（逻辑像素）。
+///
+/// 行高与分组标题高度在 main-window.slint 里是写死的：行 56，分组标题首组 35、其余 39，
+/// 列表内容顶部还有 4px 边距。这里按同样的规则累加，两边必须一起改，
+/// 否则滚动定位会差出大半行。
+fn selected_row_offset(rows: &[ReminderRow], index: usize) -> f32 {
+    let index = index.min(rows.len().saturating_sub(1));
+    let mut offset = 4.0;
+    for (at, row) in rows.iter().enumerate() {
+        if at >= index {
+            break;
+        }
+        if row.group_first {
+            offset += if at == 0 { 35.0 } else { 39.0 };
+        }
+        offset += 56.0;
+    }
+    offset
+}
+
 fn sync_rows(model: &VecModel<ReminderRow>, rows: Vec<ReminderRow>) {
     let same = model.row_count() == rows.len()
         && model
@@ -6138,6 +6167,66 @@ fn mark_popup_done(text: &str) {
 #[cfg(test)]
 mod instant_popup_fields {
     use super::*;
+
+    /// 选中行的纵向偏移必须和 main-window.slint 的行高保持一致：
+    /// 分组标题首组 35、其余 39，行 56，内容顶边距 4。
+    /// 两边一旦不同步，键盘导航的滚动定位就会差出大半行。
+    #[test]
+    fn selected_row_offset_matches_the_layout_constants() {
+        let row = |first: bool| ReminderRow {
+            group_first: first,
+            ..row_template()
+        };
+        // 全是普通行：每行 56。
+        let rows: Vec<ReminderRow> = (0..3).map(|_| row(false)).collect();
+        assert_eq!(selected_row_offset(&rows, 0), 4.0);
+        assert_eq!(selected_row_offset(&rows, 1), 60.0);
+        assert_eq!(selected_row_offset(&rows, 2), 116.0);
+
+        // 第二行起是新分组：标题高度也算进偏移。
+        let rows: Vec<ReminderRow> = vec![row(true), row(false), row(true), row(false)];
+        assert_eq!(
+            selected_row_offset(&rows, 1),
+            95.0,
+            "顶距 4 + 首组标题 35 + 第一行 56"
+        );
+        assert_eq!(
+            selected_row_offset(&rows, 3),
+            246.0,
+            "再 + 第二行 56 + 第二个标题 39 + 第三行 56"
+        );
+
+        // 越界下标夹回最后一行。
+        let rows: Vec<ReminderRow> = (0..2).map(|_| row(false)).collect();
+        assert_eq!(selected_row_offset(&rows, 99), 60.0);
+    }
+
+    fn row_template() -> ReminderRow {
+        ReminderRow {
+            id: "a".into(),
+            title: "t".into(),
+            summary: String::new().into(),
+            when_text: String::new().into(),
+            fired_at_text: String::new().into(),
+            scheduled_text: String::new().into(),
+            distance_text: String::new().into(),
+            badge: String::new().into(),
+            badge_kind: String::new().into(),
+            selected: false,
+            checked: false,
+            sound_on: false,
+            is_last_in_group: true,
+            deleted_at_text: String::new().into(),
+            group: String::new().into(),
+            group_label: String::new().into(),
+            group_count: String::new().into(),
+            group_first: false,
+            tag: String::new().into(),
+            tag_color: slint::Color::from_argb_u8(0, 0, 0, 0),
+            priority_text: String::new().into(),
+            priority_kind: String::new().into(),
+        }
+    }
 
     #[test]
     fn instant_notice_fills_the_same_popup_fields() {

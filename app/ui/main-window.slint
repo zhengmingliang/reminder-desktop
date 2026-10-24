@@ -965,6 +965,9 @@ export component MainWindow inherits Window {
     property <bool> list-focused: list-scope.has-focus;
     // PageUp / PageDown 一次跨几行：列表一屏约十来行，5 步进够快又不至于跳过头。
     in-out property <int> page-step: 5;
+    // 选中行在列表内容里的纵向偏移，Rust 侧按行高累加算好，变化时滚进可视区。
+    // -1 表示当前没有选中项。
+    in-out property <length> list-scroll-target: -1px;
 
     // ── 键盘焦点 ──
     // Slint 不会替窗口挑一个初始焦点项：焦点项为空时按键会被整条丢掉，
@@ -1572,9 +1575,27 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // 分组列表
-                            ScrollView {
+                            // 分组列表。
+                            // 键盘选中跑到屏幕外等于没选：Rust 侧算好选中行的纵向偏移，
+                            // 这里在它变化时把内容滚到刚好让它进可视区，
+                            // 已经看得见就不动，免得打断用户自己的滚动。
+                            list-scroll := ScrollView {
                                 vertical-stretch: 1;
+                                // `changed` 只认本元素上的属性，这里镜像一份再监听。
+                                property <length> scroll-target: root.list-scroll-target;
+                                changed scroll-target => {
+                                    // -1 表示没有选中项，别动滚动位置。
+                                    if (scroll-target >= 0px) {
+                                        if (scroll-target < -self.content-y) {
+                                            self.content-y = -scroll-target;
+                                        } else if (scroll-target + 56px
+                                            > -self.content-y + self.visible-height)
+                                        {
+                                            self.content-y =
+                                                -(scroll-target + 56px - self.visible-height);
+                                        }
+                                    }
+                                }
                                 VerticalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
