@@ -49,10 +49,11 @@ export component PopupWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     width: 440px;
-    // 稍后区块多了自定义输入行，默认高度相应加高。
+    // 稍后区块多了自定义输入行，默认高度相应加高；
+    // 推荐时刻下面还有一行「计算依据」，再留一截给它（依据最长能折两行）。
     // 次数用完时那块收成一行提示，内容不需要原来那么高，窗口跟着矮一截，
     // 否则底部会留一块空白。
-    height: root.snooze-blocked ? 400px : 584px;
+    height: root.snooze-blocked ? 400px : 604px;
     background: Theme.surface;
     default-font-family: root.ui-font;
 
@@ -84,11 +85,15 @@ export component PopupWindow inherits Window {
     // 附加动作：非空时底栏多一个按钮，点一下执行（打开网址 / 文件 / 命令）。
     in-out property <string> action-label: "";
     in-out property <string> action-text: "";
+    // 「下次再提醒」的推荐值：目标时刻与计算依据都由 Rust 按当前时间算，
+    // 不再写死「明早 9:00」——下午收到提醒时那是个隔了十几个小时的怪值。
+    in-out property <string> next-time-label: "稍后提醒";
+    in-out property <string> next-time-basis: "";
 
     callback dismiss();
     callback open-main();
     callback snooze(int);
-    callback snooze-tomorrow();
+    callback snooze-suggested();
     // 自定义时长：传入输入框里的文本，由 Rust 侧解析成分钟数（支持 1h / 2d / 45）。
     callback snooze-custom(string);
     // 执行附加动作。
@@ -507,22 +512,29 @@ export component PopupWindow inherits Window {
                             wrap: word-wrap;
                         }
 
+                        // 推荐的下一次提醒时刻：点一下就按推荐值稍后，
+                        // 下面一行写清依据（为什么是这个点），免得用户猜。
                         HorizontalLayout {
                             height: 20px;
-                            spacing: 16px;
+                            spacing: 8px;
                             Rectangle {
-                                height: 20px;
                                 horizontal-stretch: 0;
-                                Text {
-                                    text: "明早 9:00";
+                                width: next-time-text.preferred-width;
+                                height: 20px;
+                                border-radius: 6px;
+                                background: next-area.has-hover ? Theme.pri-tint : transparent;
+                                next-time-text := Text {
+                                    width: 100%;
+                                    height: 100%;
+                                    text: "下次 " + root.next-time-label;
                                     font-size: 13px;
                                     font-weight: 500;
                                     color: Theme.pri-text;
                                     vertical-alignment: center;
                                 }
-                                TouchArea {
+                                next-area := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.snooze-tomorrow(); }
+                                    clicked => { root.snooze-suggested(); }
                                 }
                             }
                             Rectangle { horizontal-stretch: 1; }
@@ -533,6 +545,12 @@ export component PopupWindow inherits Window {
                                 vertical-alignment: center;
                                 horizontal-stretch: 0;
                             }
+                        }
+                        if root.next-time-basis != "" : Text {
+                            text: root.next-time-basis;
+                            font-size: 11px;
+                            color: Theme.text3;
+                            wrap: word-wrap;
                         }
                     }
 

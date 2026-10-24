@@ -7,7 +7,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, Offset, Timelike};
+use chrono::{DateTime, Datelike, Local, Offset};
 use reminder_core::update::{is_newer, Manifest};
 use reminder_core::validate::{arm_snooze, clear_skip, skip_next_occurrence};
 use reminder_core::{
@@ -78,6 +78,14 @@ enum TrayKind {
 /// 又不会让一个没有托盘宿主的会话被无限期轮询下去。
 const TRAY_RETRY_INTERVAL_TICKS: u32 = 100;
 const TRAY_RETRY_MAX: u32 = 30;
+
+/// 提醒弹窗的尺寸（逻辑像素），必须和 popup.slint 里的窗口宽高一致，
+/// 否则「先算落点再显示」会算到一个错的高度上，弹窗位置偏一截。
+/// 推荐时刻下面多了一行「计算依据」，比原来的 584 又高了一点。
+const POPUP_WIDTH: u32 = 440;
+const POPUP_HEIGHT: u32 = 604;
+/// 稍后次数用完后那块收成一行提示，窗口跟着矮一截。
+const POPUP_HEIGHT_BLOCKED: u32 = 400;
 
 /// 两个可自定的组合键分别管什么。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -540,6 +548,9 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         ui.show()
             .map_err(|error| format!("无法显示主窗口：{error}"))?;
         place_main(ui.window());
+        // Slint 不会替窗口挑初始焦点项，焦点项为空时按键会被整条丢掉：
+        // 不显式要一次的话，↑↓ / Enter / Del 这些快捷键在打开窗口后全是哑的。
+        ui.invoke_take_key_focus();
     }
     runtime::spawn_scheduler(store, session.wake.clone(), notice_tx, log.clone());
 
@@ -782,6 +793,14 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
     ui.on_list_toggle({
         let session = session.clone();
         move || session.list_toggle()
+    });
+    ui.on_date_quick({
+        let session = session.clone();
+        move |index| session.date_quick(index)
+    });
+    ui.on_date_shift({
+        let session = session.clone();
+        move |delta| session.date_shift(delta)
     });
     ui.on_popup_screen_changed({
         let session = session.clone();
@@ -1251,6 +1270,8 @@ impl Session {
             });
         }
         show_report(&ui, &report);
+        // 「指定时间」的日期快捷档跟着当前草稿刷新：手填的日期也要能对上高亮。
+        self.refresh_at_fields();
         let cron = draft.cron.trim().to_string();
         let head = if draft.kind.as_str() == "cron" && !cron.is_empty() {
             format!("将按 {cron} 重复提醒")
@@ -3591,9 +3612,9 @@ impl Session {
     fn open_popup(self: &Rc<Self>, notice: Notice) {
         // 弹窗尺寸（逻辑像素）：popup.slint 里的窗口宽高，稍后次数用完时会矮一截。
         let (logical_w, logical_h) = if notice.snooze_left == Some(0) {
-            (440u32, 400u32)
+            (440u32, POPUP_HEIGHT_BLOCKED)
         } else {
-            (440u32, 584u32)
+            (440u32, POPUP_HEIGHT)
         };
         let screen_mode = self.popup_screen.get();
         let remembered = self.popup_screen_anchor.get();
@@ -3724,19 +3745,17 @@ impl Session {
                 }
             }
         });
-        popup.on_snooze_tomorrow({
+        // 「下次再提醒」：按点击那一刻的当前时间重算推荐值，
+        // 不再用「到今天 9 点还有几分钟 + 一天」那种写法——那个算法在 23:06 点下去
+        // 得到的是明天 09:07，比标签上写的 9:00 晚了 7 分钟。
+        popup.on_snooze_suggested({
             let session = session_for_snooze.clone();
             let popups = popups.clone();
             let reminder_id = reminder_id.clone();
             let instant_title = instant_title.clone();
             let instant_body = instant_body.clone();
             move || {
-                let now = Local::now();
-                let minutes = u32::try_from(
-                    minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 },
-                )
-                .unwrap_or(5)
-                .max(1);
+                let minutes = reminder_core::suggest_next_point(Local::now()).minutes;
                 session.deliver_snooze(
                     &reminder_id,
                     instant,
@@ -3971,6 +3990,9 @@ impl Session {
             });
             let _ = ui.show();
             focus_window(ui.window());
+            // 窗口被唤出（托盘、快捷键、别处点开）时把键盘焦点交回列表，
+            // 否则唤出之后第一下按键仍然没有着落。
+            ui.invoke_take_key_focus();
             self.refresh_list();
         }
     }
@@ -4351,9 +4373,11 @@ impl Session {
                 trimmed.to_string()
             }
         };
+        // 「今晚 20:00」这类档位在 20 点之后点会算成 1 分钟后，等于立刻响；
+        // 改成取下一个同钟点，过了今天就顺延到明天。
         let minutes = match preset {
-            2000 => minutes_until(now, 20, 0),
-            900 => minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 },
+            2000 => minutes_until_next(now, 20, 0),
+            900 => minutes_until_next(now, 9, 0),
             other => i64::from(other),
         }
         .max(1);
@@ -4392,13 +4416,15 @@ impl Session {
         );
     }
 
-    /// 指定时间页的快捷时间：0=今晚 20:00，1=今晚 21:00，2=明早 9:00，3=下周一 9:00。
+    /// 指定时间页的时间快捷档：0=20:00，1=21:00，2=09:00，3=下周一 09:00。
+    /// 今天的这个点已经过去时顺延到明天，标签交给 `at_chips()` 同步生成，
+    /// 于是「今晚 20:00」在 21 点打开时会自动变成「明晚 20:00」，不会再给出过期时间。
     fn at_preset(&self, index: i32) {
         let now = Local::now();
         let (date, time) = match index {
-            0 => (today_date(now), "20:00".to_string()),
-            1 => (today_date(now), "21:00".to_string()),
-            2 => (tomorrow_date(now), "09:00".to_string()),
+            0 => (next_clock_date(now, 20, 0), "20:00".to_string()),
+            1 => (next_clock_date(now, 21, 0), "21:00".to_string()),
+            2 => (next_clock_date(now, 9, 0), "09:00".to_string()),
             _ => (next_monday_date(now), "09:00".to_string()),
         };
         if let Some(ui) = self.ui.upgrade() {
@@ -4408,6 +4434,80 @@ impl Session {
         }
         self.reveal_errors.set(true);
         self.refresh_validation();
+    }
+
+    /// 日期快捷档：0 今天 / 1 明天 / 2 后天。
+    fn date_quick(&self, index: i32) {
+        let now = Local::now();
+        let offset = index.clamp(0, 2);
+        self.set_date_value(now.date_naive() + chrono::Duration::days(i64::from(offset)));
+    }
+
+    /// 左右箭头按天微调；日期还没填时从今天起算，且不让它退到今天之前——
+    /// 过去的时间保存时一定报错，不如在这里就挡住。
+    fn date_shift(&self, delta: i32) {
+        if delta == 0 {
+            return;
+        }
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let now = Local::now();
+        let base = parse_form_date(ui.get_form_date().as_str()).unwrap_or_else(|| now.date_naive());
+        let mut next = base + chrono::Duration::days(i64::from(delta));
+        let today = now.date_naive();
+        if next < today {
+            next = today;
+        }
+        self.set_date_value(next);
+    }
+
+    fn set_date_value(&self, day: chrono::NaiveDate) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let now = Local::now();
+        ui.set_kind("at".into());
+        ui.set_form_date(day.format("%Y-%m-%d").to_string().into());
+        // 只点了日期还没填时间时补一个默认值：今天用推荐钟点，其它日子用早上 9 点。
+        if ui.get_form_time().trim().is_empty() {
+            let suggested = if day == now.date_naive() {
+                let minutes = i64::from(reminder_core::suggest_next_point(now).minutes);
+                (now + chrono::Duration::minutes(minutes))
+                    .format("%H:%M")
+                    .to_string()
+            } else {
+                "09:00".to_string()
+            };
+            ui.set_form_time(suggested.into());
+        }
+        self.reveal_errors.set(true);
+        self.refresh_validation();
+    }
+
+    /// 「指定时间」页那几排快捷档的文案与状态，跟着系统时间刷新。
+    fn refresh_at_fields(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let now = Local::now();
+        ui.set_date_chips(ModelRc::new(VecModel::from(
+            date_chips(now)
+                .into_iter()
+                .map(|item| item.into())
+                .collect::<Vec<slint::SharedString>>(),
+        )));
+        ui.set_at_chips(ModelRc::new(VecModel::from(
+            at_chips(now)
+                .into_iter()
+                .map(|item| item.into())
+                .collect::<Vec<slint::SharedString>>(),
+        )));
+        let text = ui.get_form_date().to_string();
+        let (index, hint, warn) = date_status(&text, now);
+        ui.set_date_quick_index(index);
+        ui.set_date_hint(hint.into());
+        ui.set_date_warn(warn);
     }
 
     /// 「每次提醒的时间」改了以后重算 Cron 前两段，日/月/周保持原样。
@@ -4716,6 +4816,14 @@ impl Session {
         ui.set_zone_text(
             format!("UTC{sign}{:02}:{:02}", offset / 3600, (offset % 3600) / 60).into(),
         );
+        // 跨过零点后「今天 / 明天 / 后天」要跟着换，正停在指定时间页时才刷。
+        if ui.get_kind().as_str() == "at" {
+            self.refresh_at_fields();
+        }
+        // 快速添加里两个「到点」档也要跟着翻：过了 20:00 就得写「明晚」。
+        let (evening, morning) = quick_clock_labels(now);
+        ui.set_quick_evening(evening.into());
+        ui.set_quick_morning(morning.into());
     }
 
     fn toast(&self, message: &str) {
@@ -4790,12 +4898,13 @@ fn show_report(ui: &MainWindow, report: &Report) {
         })
         .collect();
     ui.set_preview_lines(ModelRc::from(Rc::new(VecModel::from(lines))));
-    let next = if report.preview.is_empty() {
-        String::new()
-    } else {
-        let shown: Vec<&str> = report.preview.iter().take(4).map(String::as_str).collect();
-        format!("接下来：{}", shown.join(" · "))
-    };
+    // 单句摘要只留第一次，具体那几次交给界面上的列表（preview-lines）。
+    // 以前把前 4 次挤在一行里用「·」连起来，窄一点的卡片会折成乱七八糟的三四行。
+    let next = report
+        .preview
+        .first()
+        .map(|first| format!("下次：{first}"))
+        .unwrap_or_default();
     ui.set_preview_next(next.into());
 }
 
@@ -5023,26 +5132,142 @@ fn next_millis(reminder: &Reminder, now: chrono::DateTime<Local>) -> i64 {
         .unwrap_or(i64::MAX)
 }
 
-/// 现在到今天（或调用方补一天后）h:m 还有多少分钟。
-fn minutes_until(now: DateTime<Local>, hour: u32, minute: u32) -> i64 {
+/// 现在到「今天 + days 天」的 h:m 还有多少分钟。
+/// 返回值可以是负数：表示那个钟点已经过去了。调用方据此决定要不要顺延一天，
+/// 以前在这里直接 `.max(1)`，把「已经过去」伪装成「1 分钟后」，
+/// 于是晚上点「明早 9:00」得到的是明天 09:07 而不是 09:00。
+fn minutes_until(now: DateTime<Local>, days: i64, hour: u32, minute: u32) -> i64 {
     use chrono::TimeZone as _;
-    let naive = match now.date_naive().and_hms_opt(hour, minute, 0) {
+    let naive = match (now.date_naive() + chrono::Duration::days(days)).and_hms_opt(hour, minute, 0)
+    {
         Some(naive) => naive,
-        None => return 60,
+        None => return -1,
     };
     let target = match Local.from_local_datetime(&naive) {
         chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => value,
+        // 夏令时把这个钟点跳过了：往后挪一小时再试。
         chrono::LocalResult::None => {
-            let shifted = naive + chrono::Duration::hours(1);
-            match Local.from_local_datetime(&shifted) {
+            match Local.from_local_datetime(&(naive + chrono::Duration::hours(1))) {
                 chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => {
                     value
                 }
-                chrono::LocalResult::None => return 60,
+                chrono::LocalResult::None => return -1,
             }
         }
     };
-    (target - now).num_minutes().max(1)
+    (target - now).num_minutes()
+}
+
+/// 到下一个 h:m 还有多少分钟：今天的点过了就顺延到明天，结果恒为正。
+fn minutes_until_next(now: DateTime<Local>, hour: u32, minute: u32) -> i64 {
+    let today = minutes_until(now, 0, hour, minute);
+    if today > 0 {
+        return today;
+    }
+    // 按「明天的日期」重算一次，跨夏令时也不会整整差一小时。
+    minutes_until(now, 1, hour, minute).max(1)
+}
+
+/// 今天这个钟点还没过就用今天，否则用明天。
+fn next_clock_date(now: DateTime<Local>, hour: u32, minute: u32) -> String {
+    if minutes_until(now, 0, hour, minute) > 0 {
+        today_date(now)
+    } else {
+        tomorrow_date(now)
+    }
+}
+
+/// 时间快捷档的文案，跟着 `next_clock_date` 的顺延规则走，标签不会自相矛盾。
+fn at_chips(now: DateTime<Local>) -> Vec<String> {
+    let label = |hour: u32, minute: u32, name: &str| {
+        let day = if minutes_until(now, 0, hour, minute) > 0 {
+            "今"
+        } else {
+            "明"
+        };
+        format!("{day}{name} {hour:02}:{minute:02}")
+    };
+    vec![
+        label(20, 0, "晚"),
+        label(21, 0, "晚"),
+        label(9, 0, "早"),
+        "下周一 09:00".to_string(),
+    ]
+}
+
+/// 日期快捷档：今天 / 明天 / 后天，各带月日，跟着系统日期走。
+fn date_chips(now: DateTime<Local>) -> Vec<String> {
+    (0..3)
+        .map(|offset| {
+            let day = now + chrono::Duration::days(offset);
+            let name = match offset {
+                0 => "今天",
+                1 => "明天",
+                _ => "后天",
+            };
+            format!("{name} {}", day.format("%m-%d"))
+        })
+        .collect()
+}
+
+/// 快速添加里「今晚 20:00」「明早 9:00」两档的文案，
+/// 跟 `quick_create` 的顺延规则保持一致：今天的点过了就写成「明晚 / 明早」。
+fn quick_clock_labels(now: DateTime<Local>) -> (String, String) {
+    let label = |hour: u32, name: &str| {
+        let day = if minutes_until(now, 0, hour, 0) > 0 {
+            "今"
+        } else {
+            "明"
+        };
+        format!("{day}{name} {hour}:00")
+    };
+    (label(20, "晚"), label(9, "早"))
+}
+
+/// 手填日期也能落回「今天 / 明天 / 后天」某一档时给出下标，否则 -1。
+fn parse_form_date(text: &str) -> Option<chrono::NaiveDate> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d").ok()
+}
+
+/// 当前填的日期对应哪一档快捷档，以及右侧那句说明。
+fn date_status(text: &str, now: DateTime<Local>) -> (i32, String, bool) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (-1, String::new(), false);
+    }
+    let Some(day) = parse_form_date(trimmed) else {
+        return (
+            -1,
+            format!("用 YYYY-MM-DD，例如 {}", now.format("%Y-%m-%d")),
+            true,
+        );
+    };
+    let weekday = match day.weekday().num_days_from_monday() {
+        0 => "周一",
+        1 => "周二",
+        2 => "周三",
+        3 => "周四",
+        4 => "周五",
+        5 => "周六",
+        _ => "周日",
+    };
+    let offset = (day - now.date_naive()).num_days();
+    let name = match offset {
+        0 => "今天",
+        1 => "明天",
+        2 => "后天",
+        n if n > 2 => return (-1, format!("{n} 天后 · {weekday}"), false),
+        _ => return (-1, format!("已过去 · {weekday}"), true),
+    };
+    (
+        (offset as i32).clamp(0, 2),
+        format!("{name} · {weekday}"),
+        false,
+    )
 }
 
 fn design_date_text(now: DateTime<Local>) -> String {
@@ -5542,6 +5767,11 @@ fn apply_notice_fields(
     );
     popup.set_stack_count(stack);
     popup.set_repeat_minutes(i32::try_from(repeat_minutes).unwrap_or(0));
+    // 「下次再提醒」的推荐值按开弹窗那一刻算；弹窗挂着不动时文案会略微过时，
+    // 真正点下去时回调里会按当时的时间重算一次。
+    let suggestion = reminder_core::suggest_next_point(Local::now());
+    popup.set_next_time_label(suggestion.label.into());
+    popup.set_next_time_basis(suggestion.basis.into());
 }
 
 /// 一条不落库的立即弹窗。`snooze_count` 沿用到期弹窗的算法：再次出现时显示「第 N 次」。
@@ -5616,8 +5846,8 @@ fn run_instant_popup_inner(title: &str, body: &str) -> Result<(), String> {
     apply_instant_theme(&popup, settings.theme);
     let placement = Placement {
         stack: 0,
-        logical_w: 440,
-        logical_h: 584,
+        logical_w: POPUP_WIDTH,
+        logical_h: POPUP_HEIGHT,
         on_top: true,
         prefer_cursor: true,
         screen_mode: settings.popup_screen,
@@ -5690,15 +5920,11 @@ fn run_instant_popup_inner(title: &str, body: &str) -> Result<(), String> {
             }
         }
     });
-    popup.on_snooze_tomorrow({
+    popup.on_snooze_suggested({
         let live = live.clone();
         let weak = weak.clone();
         move || {
-            let now = Local::now();
-            let minutes =
-                u32::try_from(minutes_until(now, 9, 0) + if now.hour() < 9 { 0 } else { 24 * 60 })
-                    .unwrap_or(5)
-                    .max(1);
+            let minutes = reminder_core::suggest_next_point(Local::now()).minutes;
             arm_instant_snooze(&live, &weak, minutes);
         }
     });
@@ -5890,5 +6116,136 @@ mod instant_popup_fields {
         apply_notice_fields(&popup, &again, 10, 5, 1);
         assert_eq!(popup.get_kicker().as_str(), "稍后提醒 · 第 1 次");
         assert!(popup.get_is_snooze());
+
+        // 「下次再提醒」的推荐值必须真的写进弹窗，否则那一行会退回成默认文案。
+        assert!(
+            popup.get_next_time_label().contains(':'),
+            "推荐时刻要带具体钟点：{}",
+            popup.get_next_time_label()
+        );
+        assert!(
+            popup.get_next_time_basis().starts_with("依据："),
+            "要写清计算依据：{}",
+            popup.get_next_time_basis()
+        );
+    }
+
+    /// 弹窗高度常量必须和 popup.slint 里的窗口高度一致：
+    /// 弹窗是在显示之前就按这些常量算好位置的，差一点就会落在错的地方。
+    #[test]
+    fn popup_size_constants_match_the_slint_file() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/popup.slint");
+        let text = std::fs::read_to_string(path).expect("读不到 ui/popup.slint");
+        for (value, label) in [
+            (POPUP_HEIGHT, "正常高度"),
+            (POPUP_HEIGHT_BLOCKED, "次数用完的高度"),
+        ] {
+            assert!(
+                text.contains(&format!("{value}px")),
+                "popup.slint 里找不到 {label} {value}px"
+            );
+        }
+    }
+
+    /// 日期快捷档：今天 / 明天 / 后天三档，跨过零点也跟着走，「已过去」要报警。
+    #[test]
+    fn date_helpers_cover_today_tomorrow_and_past() {
+        use chrono::TimeZone as _;
+        let now = Local
+            .with_ymd_and_hms(2026, 10, 23, 23, 6, 0)
+            .single()
+            .unwrap();
+        let chips = date_chips(now);
+        assert_eq!(chips.len(), 3);
+        assert!(chips[0].starts_with("今天 10-23"), "{:?}", chips);
+        assert!(chips[1].starts_with("明天 10-24"), "{:?}", chips);
+        assert!(chips[2].starts_with("后天 10-25"), "{:?}", chips);
+
+        let (index, hint, warn) = date_status("2026-10-24", now);
+        assert_eq!(index, 1);
+        assert!(hint.starts_with("明天"), "{hint}");
+        assert!(!warn);
+
+        let (index, hint, warn) = date_status("2026-10-20", now);
+        assert_eq!(index, -1);
+        assert!(hint.starts_with("已过去"), "{hint}");
+        assert!(warn, "过去的日期要标成警示色");
+
+        let (index, hint, warn) = date_status("2026/10/24", now);
+        assert_eq!(index, -1);
+        assert!(hint.contains("YYYY-MM-DD"), "{hint}");
+        assert!(warn);
+    }
+
+    /// 时间快捷档：过了点的自动翻到「明晚 / 明早」，不再给出已经过去的时间。
+    #[test]
+    fn at_chips_roll_past_times_to_tomorrow() {
+        use chrono::TimeZone as _;
+        // 早上 8 点：09:00 还没到，三档全落在今天。
+        let morning = Local
+            .with_ymd_and_hms(2026, 10, 23, 8, 0, 0)
+            .single()
+            .unwrap();
+        let chips = at_chips(morning);
+        assert_eq!(chips[0], "今晚 20:00", "{chips:?}");
+        assert_eq!(chips[1], "今晚 21:00", "{chips:?}");
+        assert_eq!(chips[2], "今早 09:00", "{chips:?}");
+
+        // 上午 9 点半：09:00 已过 → 那一档自动翻到明早。
+        let late = Local
+            .with_ymd_and_hms(2026, 10, 23, 9, 30, 0)
+            .single()
+            .unwrap();
+        assert_eq!(at_chips(late)[2], "明早 09:00");
+        assert_eq!(next_clock_date(late, 9, 0), "2026-10-24");
+
+        // 晚上 10 点半：20:00 / 21:00 都过了 → 明晚。
+        let night = Local
+            .with_ymd_and_hms(2026, 10, 23, 22, 30, 0)
+            .single()
+            .unwrap();
+        let chips = at_chips(night);
+        assert_eq!(chips[0], "明晚 20:00", "{chips:?}");
+        assert_eq!(chips[1], "明晚 21:00", "{chips:?}");
+        assert_eq!(next_clock_date(night, 20, 0), "2026-10-24");
+
+        // 快速添加那两档同样要翻：「今晚 20:00」过了 20 点就是「明晚 20:00」。
+        let (evening, morning) = quick_clock_labels(night);
+        assert_eq!(evening, "明晚 20:00");
+        assert_eq!(morning, "明早 9:00");
+        // 上午十点：两档都还在今天。
+        let daytime = Local
+            .with_ymd_and_hms(2026, 10, 23, 10, 0, 0)
+            .single()
+            .unwrap();
+        let (evening, morning) = quick_clock_labels(daytime);
+        assert_eq!(evening, "今晚 20:00");
+        assert_eq!(morning, "明早 9:00");
+    }
+
+    /// 「今晚 20:00」这类快速档在 20 点之后不能再算成 1 分钟后。
+    #[test]
+    fn minutes_until_next_rolls_over_instead_of_clamping_to_one() {
+        use chrono::TimeZone as _;
+        let night = Local
+            .with_ymd_and_hms(2026, 10, 23, 23, 6, 0)
+            .single()
+            .unwrap();
+        // 旧算法：到今天 9 点已是负数被夹成 1，再硬加一天 → 1441 分钟（明天 09:07）。
+        assert_eq!(
+            minutes_until(night, 0, 9, 0),
+            -14 * 60 - 6,
+            "今天 09:00 已过去"
+        );
+        assert_eq!(
+            minutes_until_next(night, 9, 0),
+            9 * 60 + 54,
+            "23:06 到明天 09:00 应是 594 分钟"
+        );
+        let morning = Local
+            .with_ymd_and_hms(2026, 10, 23, 7, 0, 0)
+            .single()
+            .unwrap();
+        assert_eq!(minutes_until_next(morning, 20, 0), 13 * 60);
     }
 }

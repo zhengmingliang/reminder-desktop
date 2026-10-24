@@ -3,7 +3,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Btn, Badge, Card, CheckBox, Chip, ErrorText, Field, HintBox, IconTextBtn, NamedIcon, SegBtn, Toggle, ToolBtn } from "widgets.slint";
+import { Btn, Badge, Card, CheckBox, Chip, ErrorText, Field, HintBox, IconTextBtn, KeyHint, NamedIcon, SegBtn, StepBtn, Toggle, ToolBtn } from "widgets.slint";
 
 export struct ReminderRow {
     id: string,
@@ -185,6 +185,8 @@ component ReminderItem inherits Rectangle {
     in property <bool> shown: true;
     in property <bool> select-mode: false;
     in property <bool> trash-mode: false;
+    /// 列表是否拿到了键盘焦点；只有为真时才给选中行加焦点环。
+    in property <bool> list-focused: false;
     callback picked(string);
     callback check-toggled(string);
     callback multi-picked(string, bool, bool);
@@ -216,6 +218,19 @@ component ReminderItem inherits Rectangle {
         : row-area.has-hover
             ? Theme.hover
             : transparent;
+
+    // 键盘焦点环：套在选中行外面一层，不占布局（x/y 外扩 2px）。
+    // 只在「列表拿到键盘焦点」时才画——悬停或鼠标选中不画，免得和选中态混淆。
+    if root.shown && root.item.selected && root.list-focused : Rectangle {
+        x: -2px;
+        y: -2px;
+        width: parent.width + 4px;
+        height: parent.height + 4px;
+        border-radius: 10px;
+        border-width: 2px;
+        border-color: Theme.pri;
+        background: transparent;
+    }
 
     // 行点击区放在内容层下面：复选框和行内小按钮在它上面，能先收到点击。
     property <bool> gesture-multi: false;
@@ -542,6 +557,51 @@ component RowLine inherits Rectangle {
     }
 }
 
+// 运行时间预览的一行：序号 + 等宽时间。22px 一行，行间一条淡分隔线，
+// 序号 1 那条用主色标出「就是下一次」。
+component PreviewRow inherits Rectangle {
+    in property <int> index: 1;
+    in property <string> text;
+    in property <string> mono-family;
+    in property <bool> shown: true;
+    in property <bool> divider: true;
+
+    height: root.shown ? 22px : 0px;
+    visible: root.shown;
+
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 8px;
+        Text {
+            width: 16px;
+            horizontal-stretch: 0;
+            text: root.index;
+            font-family: root.mono-family;
+            font-size: 11px;
+            color: root.index == 1 ? Theme.pri-text : Theme.ph;
+            vertical-alignment: center;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            font-family: root.mono-family;
+            font-size: 12px;
+            color: root.index == 1 ? Theme.pri-text : Theme.text2;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if root.divider && root.shown : Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.pri-line;
+        opacity: 0.55;
+    }
+}
+
 // 最近记录行：时间 + 标题 + 语义徽标。
 component RecordLine inherits Rectangle {
     in property <string> time-text;
@@ -673,6 +733,18 @@ export component MainWindow inherits Window {
     in-out property <string> form-minutes: "";
     in-out property <string> form-date: "";
     in-out property <string> form-time: "";
+    // 「指定时间」的日期快捷档：三条文案（今天 / 明天 / 后天，带月日）由 Rust 按今天算好，
+    // date-quick-index 是当前填的日期落在哪一档，-1 表示留空或手填了别的日子。
+    in-out property <[string]> date-chips: [];
+    in-out property <int> date-quick-index: -1;
+    in-out property <string> date-hint: "";
+    // 日期填得不对（格式错、或已经过去）时，提示文案转成警示色。
+    in-out property <bool> date-warn: false;
+    // 时间快捷档的文案同样由 Rust 算：过了点的自动写成「明晚」这类，不再给出过期时间。
+    in-out property <[string]> at-chips: [];
+    // 侧栏快速添加里两个「到点」档的文案，跟着 quick-create 的顺延规则走。
+    in-out property <string> quick-evening: "今晚 20:00";
+    in-out property <string> quick-morning: "明早 9:00";
     in-out property <string> form-cron: "";
     in-out property <string> form-cron-end: "";
     in-out property <string> form-cron-max: "";
@@ -799,6 +871,9 @@ export component MainWindow inherits Window {
     callback minutes-step(int);
     callback preset(string);
     callback at-preset(int);
+    // 「指定时间」的日期快捷调整：0 今天 / 1 明天 / 2 后天；shift 是按天微调（±1）。
+    callback date-quick(int);
+    callback date-shift(int);
     callback cron-time-changed(string);
     callback kind-changed(string);
     callback draft-edited();
@@ -879,13 +954,27 @@ export component MainWindow inherits Window {
     property <bool> adv-open: false;
     property <bool> custom-cron: false;
     property <bool> dirty: false;
+    // 运行时间预览默认只列前几条，点「展开」才把 10 条全铺开。
+    property <int> preview-limit: 5;
 
     // 顶栏「下一次」用第一条待触发记录；回收站里不显示（Rust 侧控制）。
     in-out property <bool> has-next: root.rows.length > 0 && !root.trash-mode;
 
-    // 把键盘焦点交给主窗口这一层。
-    // 正常运行时窗口被激活就会自动获得焦点；自动化测试没有窗口管理器，需要显式要一次。
+    // 列表有没有拿到键盘焦点。只有它为真时 ↑↓ / Enter / Del / Space 才生效，
+    // 底部提示条据此决定是亮着还是压暗，用户一眼能看出快捷键此刻能不能用。
+    property <bool> list-focused: list-scope.has-focus;
+
+    // ── 键盘焦点 ──
+    // Slint 不会替窗口挑一个初始焦点项：焦点项为空时按键会被整条丢掉，
+    // 表现就是「打开窗口后所有快捷键都哑火，只有点过某处空白才好」。
+    // 所以窗口每次被唤出都要显式要一次焦点，点过列表之后也要把焦点交回列表。
     public function take-key-focus() {
+        list-scope.focus();
+    }
+
+    /// 只给窗口级焦点：能收 Ctrl+N / Ctrl+S / Ctrl+F，方向键不归它管。
+    /// 编辑页点空白处落在这一层，方向键就不会误翻列表。
+    public function take-window-focus() {
         main-scope.focus();
     }
 
@@ -893,20 +982,16 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            // 这几个组合键不论焦点在哪都要能用：输入框会先收一遍按键，
+            // 带 Ctrl 的字符它不处理，正好冒到这里（见 TextInput 对 control 的处理）。
             if (event.modifiers.control && event.text == "n") { root.new-reminder(); return accept; }
             if (event.modifiers.control && event.text == "s") { root.save(); return accept; }
-            if (event.modifiers.control && event.text == "f") { search-box.take-focus(); return accept; }
+            if (event.modifiers.control && event.text == "f" && !root.trash-mode) { search-box.take-focus(); return accept; }
             if (event.text == Key.Escape && root.settings-open) { root.settings-open = false; return accept; }
             if (event.text == Key.Escape && root.browser-open) { root.browse-cancel(); return accept; }
-            // 列表键盘导航：只在列表页生效，且不抢输入框里的按键。
-            // 编辑页的方向键要留给文本编辑，所以这里用 main-view 兜住。
-            if (root.main-view == "overview" && !root.settings-open && !root.browser-open) {
-                if (event.text == Key.DownArrow) { root.list-move(1); return accept; }
-                if (event.text == Key.UpArrow) { root.list-move(-1); return accept; }
-                if (event.text == Key.Return && root.has-next) { root.list-open(); return accept; }
-                if (event.text == Key.Delete && root.list-selected != "") { root.list-remove(); return accept; }
-                if (event.text == Key.Space && root.list-selected != "") { root.list-toggle(); return accept; }
-            }
+            // Esc 还兼「退出输入框」：焦点在搜索框、快速添加或编辑表单里时，
+            // 按一下把键盘交还列表，快捷键立刻回来。
+            if (event.text == Key.Escape && !root.list-focused) { list-scope.focus(); return accept; }
             reject
         }
 
@@ -1129,10 +1214,29 @@ export component MainWindow inherits Window {
                     spacing: 0px;
 
                     // ── 侧栏 ──
-                    Rectangle {
+                    // 整块侧栏套一层 FocusScope：列表的键盘导航只认这一层的焦点。
+                    // 快速添加框与搜索框是它的子项，按键先被输入框吃掉（方向键、空格、
+                    // 删除、回车都被 TextInput 处理掉），能冒到这里的说明焦点就在列表上，
+                    // 于是既不会跟打字抢键，也不必再拿 main-view 去猜用户在哪一页。
+                    list-scope := FocusScope {
                         width: 400px;
                         horizontal-stretch: 0;
-                        background: Theme.sub;
+                        key-pressed(event) => {
+                            if (root.settings-open || root.browser-open) { return reject; }
+                            // 焦点落在侧栏的输入框里时 has-focus 为假，方向键要留给文本编辑。
+                            if (!list-scope.has-focus) { return reject; }
+                            if (event.text == Key.DownArrow) { root.list-move(1); return accept; }
+                            if (event.text == Key.UpArrow) { root.list-move(-1); return accept; }
+                            if (event.text == Key.Return && root.has-next) { root.list-open(); return accept; }
+                            if (event.text == Key.Delete && root.list-selected != "") { root.list-remove(); return accept; }
+                            if (event.text == Key.Space && root.list-selected != "") { root.list-toggle(); return accept; }
+                            reject
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            background: Theme.sub;
 
                         VerticalLayout {
                             spacing: 0px;
@@ -1205,7 +1309,7 @@ export component MainWindow inherits Window {
                                                     chip-height: 26px;
                                                     pad-x: 10px;
                                                     font-size: 12px;
-                                                    label: "今晚 20:00";
+                                                    label: root.quick-evening;
                                                     clicked => { root.quick-create(root.quick-text, 2000); }
                                                 }
                                                 Chip {
@@ -1213,7 +1317,7 @@ export component MainWindow inherits Window {
                                                     chip-height: 26px;
                                                     pad-x: 10px;
                                                     font-size: 12px;
-                                                    label: "明早 9:00";
+                                                    label: root.quick-morning;
                                                     clicked => { root.quick-create(root.quick-text, 900); }
                                                 }
                                                 Chip {
@@ -1451,15 +1555,32 @@ export component MainWindow inherits Window {
                                             mono-family: root.mono-font;
                                             select-mode: root.select-mode;
                                             trash-mode: root.trash-mode;
+                                            list-focused: root.list-focused;
                                             item: row;
+                                            // 点过列表就把键盘焦点交回列表：
+                                            // 行上的 TouchArea 会吃掉点击，Slint 不会顺带挪焦点，
+                                            // 不显式要一次的话，接下来按 ↑↓ 一点反应都没有。
                                             picked(id) => {
+                                                list-scope.focus();
                                                 root.select-reminder(id);
                                                 root.main-view = "edit";
                                             }
-                                            check-toggled(id) => { root.check-toggled(id); }
-                                            multi-picked(id, ctrl, shift) => { root.multi-picked(id, ctrl, shift); }
-                                            trash-restore(id) => { root.trash-restore(id); }
-                                            trash-purge(id) => { root.trash-purge(id); }
+                                            check-toggled(id) => {
+                                                list-scope.focus();
+                                                root.check-toggled(id);
+                                            }
+                                            multi-picked(id, ctrl, shift) => {
+                                                list-scope.focus();
+                                                root.multi-picked(id, ctrl, shift);
+                                            }
+                                            trash-restore(id) => {
+                                                list-scope.focus();
+                                                root.trash-restore(id);
+                                            }
+                                            trash-purge(id) => {
+                                                list-scope.focus();
+                                                root.trash-purge(id);
+                                            }
                                         }
                                     }
                                     if root.rows.length == 0 : Text {
@@ -1540,27 +1661,73 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            // 底栏：状态一行 + 快捷键提示一行。
+                            // 提示改用「键帽 + 两字说明」的小组件，放在会自动换行的 FlexboxLayout 里：
+                            // 以前是一整行等宽文本，总宽比侧栏还宽，直接把侧栏撑破。
+                            // 现在每行放不下就折到下一行，容器高度跟着长，绝不横向溢出。
                             Rectangle {
-                                height: 36px;
                                 background: Theme.sub;
-                                HorizontalLayout {
-                                    padding-left: 20px;
-                                    padding-right: 20px;
-                                    spacing: 8px;
-                                    Text {
-                                        text: root.footer-text;
-                                        font-size: 12px;
-                                        color: Theme.text3;
-                                        overflow: elide;
-                                        vertical-alignment: center;
+                                VerticalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    padding-top: 8px;
+                                    padding-bottom: 8px;
+                                    spacing: 5px;
+
+                                    HorizontalLayout {
+                                        height: 16px;
+                                        spacing: 8px;
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            text: root.footer-text;
+                                            font-size: 12px;
+                                            color: Theme.text3;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        // 焦点反馈：列表拿到键盘焦点才亮，否则告诉用户怎么拿回来。
+                                        Text {
+                                            horizontal-stretch: 0;
+                                            text: root.list-focused ? "键盘已接管" : "点列表或按 Esc";
+                                            font-size: 11px;
+                                            color: root.list-focused ? Theme.pri-text : Theme.ph;
+                                            vertical-alignment: center;
+                                        }
                                     }
-                                    Rectangle { horizontal-stretch: 1; }
-                                    Text {
-                                        text: "↑↓ 选择 · Enter 编辑 · Space 启停 · Del 删除 · Ctrl+N 新建";
-                                        font-family: root.mono-font;
-                                        font-size: 12px;
-                                        color: Theme.text3;
-                                        vertical-alignment: center;
+
+                                    FlexboxLayout {
+                                        spacing-horizontal: 8px;
+                                        spacing-vertical: 4px;
+                                        KeyHint {
+                                            key: "↑↓";
+                                            label: "选择";
+                                            mono-family: root.mono-font;
+                                            dim: !root.list-focused;
+                                        }
+                                        KeyHint {
+                                            key: "Enter";
+                                            label: "编辑";
+                                            mono-family: root.mono-font;
+                                            dim: !root.list-focused;
+                                        }
+                                        KeyHint {
+                                            key: "Space";
+                                            label: "启停";
+                                            mono-family: root.mono-font;
+                                            dim: !root.list-focused;
+                                        }
+                                        KeyHint {
+                                            key: "Del";
+                                            label: "删除";
+                                            mono-family: root.mono-font;
+                                            dim: !root.list-focused;
+                                        }
+                                        KeyHint {
+                                            key: "Ctrl+N";
+                                            label: "新建";
+                                            mono-family: root.mono-font;
+                                        }
+                                        // Ctrl+F 不在这里重复：搜索框右侧本来就带着「Ctrl+F」键帽。
                                     }
                                 }
                                 Rectangle {
@@ -1571,7 +1738,9 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                        }
 
+                        // 侧栏与内容区之间的分隔线。
                         Rectangle {
                             x: parent.width - 1px;
                             width: 1px;
@@ -2551,29 +2720,58 @@ export component MainWindow inherits Window {
                                             // 指定时间
                                             if root.kind == "at" : VerticalLayout {
                                                 spacing: 12px;
+                                                // 时间快捷档：文案由 Rust 按当前时间算好，
+                                                // 今天这个点已经过去时自动写成「明晚 / 明早」，不会给出过期时间。
                                                 HorizontalLayout {
                                                     spacing: 8px;
-                                                    Chip {
-                                                        label: "今晚 20:00";
-                                                        active: root.at-preset-index == 0;
-                                                        clicked => { root.at-preset-index = 0; root.at-preset(0); }
-                                                    }
-                                                    Chip {
-                                                        label: "今晚 21:00";
-                                                        active: root.at-preset-index == 1;
-                                                        clicked => { root.at-preset-index = 1; root.at-preset(1); }
-                                                    }
-                                                    Chip {
-                                                        label: "明早 9:00";
-                                                        active: root.at-preset-index == 2;
-                                                        clicked => { root.at-preset-index = 2; root.at-preset(2); }
-                                                    }
-                                                    Chip {
-                                                        label: "下周一 9:00";
-                                                        active: root.at-preset-index == 3;
-                                                        clicked => { root.at-preset-index = 3; root.at-preset(3); }
+                                                    for chip[index] in root.at-chips : Chip {
+                                                        label: chip;
+                                                        active: root.at-preset-index == index;
+                                                        clicked => { root.at-preset-index = index; root.at-preset(index); }
                                                     }
                                                     Rectangle { horizontal-stretch: 1; }
+                                                }
+                                                // 日期快捷调整：今天 / 明天 / 后天一键切换，
+                                                // 左右箭头按天微调；手填的日期照旧直接输入。
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+                                                    Rectangle {
+                                                        width: 22px;
+                                                        height: 100%;
+                                                        horizontal-stretch: 0;
+                                                        StepBtn {
+                                                            icon-name: "chevron-left-text2";
+                                                            y: (parent.height - self.height) / 2;
+                                                            clicked => { root.date-shift(-1); }
+                                                        }
+                                                    }
+                                                    for chip[index] in root.date-chips : Chip {
+                                                        chip-height: 26px;
+                                                        pad-x: 10px;
+                                                        font-size: 12px;
+                                                        label: chip;
+                                                        active: root.date-quick-index == index;
+                                                        clicked => { root.date-quick(index); }
+                                                    }
+                                                    Rectangle {
+                                                        width: 22px;
+                                                        height: 100%;
+                                                        horizontal-stretch: 0;
+                                                        StepBtn {
+                                                            icon-name: "chevron-right-text3";
+                                                            y: (parent.height - self.height) / 2;
+                                                            clicked => { root.date-shift(1); }
+                                                        }
+                                                    }
+                                                    Rectangle { horizontal-stretch: 1; }
+                                                    if root.date-hint != "" : Text {
+                                                        horizontal-stretch: 0;
+                                                        text: root.date-hint;
+                                                        font-size: 12px;
+                                                        color: root.date-warn ? Theme.warn-text : Theme.text3;
+                                                        vertical-alignment: center;
+                                                        overflow: elide;
+                                                    }
                                                 }
                                                 HorizontalLayout {
                                                     spacing: 12px;
@@ -2820,6 +3018,8 @@ export component MainWindow inherits Window {
                                                 if root.cron-max-error != "" : ErrorText {
                                                     text: root.cron-max-error;
                                                 }
+                                                // 下几次运行时间：默认列出前 5 条，点「展开全部」铺到 10 条。
+                                                // 一行一条、等宽对齐，条数再多也不会挤成一坨换行文本。
                                                 Rectangle {
                                                     border-radius: 6px;
                                                     background: Theme.pri-tint;
@@ -2837,19 +3037,63 @@ export component MainWindow inherits Window {
                                                                 horizontal-stretch: 0;
                                                             }
                                                             Text {
+                                                                horizontal-stretch: 1;
                                                                 text: root.preview-head;
                                                                 font-size: 13px;
                                                                 font-weight: 600;
                                                                 color: Theme.pri-text;
                                                                 wrap: word-wrap;
                                                             }
+                                                            if root.preview-lines.length > 0 : Text {
+                                                                horizontal-stretch: 0;
+                                                                text: "共 " + root.preview-lines.length + " 次";
+                                                                font-size: 12px;
+                                                                color: Theme.pri-text;
+                                                                vertical-alignment: center;
+                                                            }
                                                         }
-                                                        Text {
+                                                        if root.preview-next != "" : Text {
                                                             text: root.preview-next;
-                                                            font-family: root.mono-font;
                                                             font-size: 12px;
                                                             color: Theme.text2;
                                                             wrap: word-wrap;
+                                                        }
+                                                        if root.preview-lines.length == 0 : Text {
+                                                            text: root.cron-error != ""
+                                                                ? "修好 Cron 表达式后，这里会列出接下来的运行时间。"
+                                                                : "这个表达式在未来 5 年内没有可运行的时间。";
+                                                            font-size: 12px;
+                                                            color: Theme.text2;
+                                                            wrap: word-wrap;
+                                                        }
+                                                        if root.preview-lines.length > 0 : VerticalLayout {
+                                                            spacing: 0px;
+                                                            for line[index] in root.preview-lines : PreviewRow {
+                                                                index: index + 1;
+                                                                text: line.text;
+                                                                mono-family: root.mono-font;
+                                                                shown: index < root.preview-limit;
+                                                                divider: index + 1 < root.preview-limit
+                                                                    && index + 1 < root.preview-lines.length;
+                                                            }
+                                                        }
+                                                        if root.preview-lines.length > 5 : HorizontalLayout {
+                                                            spacing: 6px;
+                                                            Chip {
+                                                                pill: true;
+                                                                chip-height: 22px;
+                                                                pad-x: 8px;
+                                                                font-size: 11px;
+                                                                label: root.preview-limit >= root.preview-lines.length
+                                                                    ? "收起（只看前 5 次）"
+                                                                    : "展开全部 " + root.preview-lines.length + " 次";
+                                                                clicked => {
+                                                                    root.preview-limit = root.preview-limit >= root.preview-lines.length
+                                                                        ? 5
+                                                                        : root.preview-lines.length;
+                                                                }
+                                                            }
+                                                            Rectangle { horizontal-stretch: 1; }
                                                         }
                                                     }
                                                 }

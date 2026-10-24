@@ -453,6 +453,69 @@ export component CheckBox inherits Rectangle {
     }
 }
 
+// 小图标步进按钮（日期前后一天）：22×22，悬停描边转主色。
+export component StepBtn inherits Rectangle {
+    in property <string> icon-name;
+    callback clicked();
+
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: area.has-hover ? Theme.pri-text : Theme.line2;
+    background: area.has-hover ? Theme.hover : Theme.surface;
+
+    NamedIcon {
+        icon-name: root.icon-name;
+        s: 12px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// 快捷键提示：键帽 + 两个字的说明。
+// 宽度由内容自己算，放进能换行的容器里；不加横向拉伸，避免把容器撑宽。
+export component KeyHint inherits HorizontalLayout {
+    in property <string> key;
+    in property <string> label;
+    in property <string> mono-family: "JetBrains Mono";
+    /// 列表没拿到键盘焦点时整体压暗，提示快捷键当前不生效。
+    in property <bool> dim: false;
+
+    spacing: 4px;
+    height: 16px;
+
+    Rectangle {
+        width: cap-text.preferred-width + 10px;
+        height: 16px;
+        border-radius: 3px;
+        border-width: 1px;
+        border-color: root.dim ? Theme.line : Theme.line2;
+        background: root.dim ? Theme.sub : Theme.surface;
+        cap-text := Text {
+            x: 5px;
+            height: parent.height;
+            text: root.key;
+            font-family: root.mono-family;
+            font-size: 10px;
+            color: root.dim ? Theme.ph : Theme.text2;
+            vertical-alignment: center;
+        }
+    }
+
+    Text {
+        text: root.label;
+        font-size: 11px;
+        color: root.dim ? Theme.ph : Theme.text3;
+        vertical-alignment: center;
+    }
+}
+
 // 分段控件里的一个选项：高 28，选中白底 600。
 export component SegBtn inherits Rectangle {
     in property <string> label;

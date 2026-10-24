@@ -60,7 +60,8 @@ fn arrow_keys_reach_list_callbacks() {
     }
 
     let window = ui.window();
-    // 测试后端不会自动把焦点交给界面，这里显式要一次，模拟窗口被激活。
+    // 测试后端不会自动把焦点交给界面，这里显式要一次。
+    // 真实运行时同样要这么做：Slint 不替窗口挑初始焦点项，焦点项为空时按键整条被丢掉。
     ui.invoke_take_key_focus();
     let press = |text: slint::SharedString| {
         window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
@@ -81,9 +82,45 @@ fn arrow_keys_reach_list_callbacks() {
     assert_eq!(*opens.borrow(), 1, "有下一条时回车应打开");
 }
 
-/// 编辑页里方向键不能被列表抢走，否则光标在输入框里就动不了。
+/// 侧栏列表只要拿到键盘焦点，方向键就归它——不管右侧停在概览还是编辑页。
+///
+/// 之前用 `main-view == "overview"` 当开关，点过任意一条就切到 "edit"，
+/// 于是「点一条之后快捷键全哑」；现在改由侧栏那一层 FocusScope 的焦点决定。
 #[test]
-fn edit_view_keeps_arrow_keys() {
+fn list_keeps_arrow_keys_in_both_views() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    ui.set_rows(ModelRc::new(VecModel::from(vec![
+        row("a", "第一条"),
+        row("b", "第二条"),
+    ])));
+    ui.show().unwrap();
+
+    let moves = Rc::new(RefCell::new(0));
+    {
+        let moves = moves.clone();
+        ui.on_list_move(move |_| *moves.borrow_mut() += 1);
+    }
+    let window = ui.window();
+    let press = |text: slint::SharedString| {
+        window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    };
+
+    ui.set_main_view("overview".into());
+    ui.invoke_take_key_focus();
+    press(slint::platform::Key::DownArrow.into());
+    assert_eq!(*moves.borrow(), 1, "概览页里方向键归列表");
+
+    ui.set_main_view("edit".into());
+    press(slint::platform::Key::DownArrow.into());
+    assert_eq!(*moves.borrow(), 2, "编辑页里焦点仍在侧栏，方向键照样翻列表");
+}
+
+/// 焦点只落在窗口那一层时（比如点了编辑页的空白），方向键不能去翻列表，
+/// 但 Ctrl+N / Ctrl+S / Ctrl+F 这类全局键仍然要走到。
+#[test]
+fn window_focus_keeps_arrows_away_from_list() {
     i_slint_backend_testing::init_no_event_loop();
     let ui = MainWindow::new().unwrap();
     ui.set_rows(ModelRc::new(VecModel::from(vec![row("a", "第一条")])));
@@ -95,11 +132,64 @@ fn edit_view_keeps_arrow_keys() {
         let moves = moves.clone();
         ui.on_list_move(move |_| *moves.borrow_mut() += 1);
     }
+    let created = Rc::new(RefCell::new(0));
+    {
+        let created = created.clone();
+        ui.on_new_reminder(move || *created.borrow_mut() += 1);
+    }
     let window = ui.window();
-    ui.invoke_take_key_focus();
+    ui.invoke_take_window_focus();
     let text: slint::SharedString = slint::platform::Key::DownArrow.into();
     window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text });
-    assert_eq!(*moves.borrow(), 0, "编辑页里方向键要留给文本编辑");
+    assert_eq!(*moves.borrow(), 0, "窗口级焦点不该翻列表");
+
+    // 组合键走的是外层 FocusScope，跟列表焦点无关。
+    let press = |text: slint::SharedString, control: bool| {
+        window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text: text.clone() });
+        let _ = control;
+    };
+    press("n".into(), true);
+    // 测试后端无法真正按下 Ctrl，这里只保证普通字符不会误触发新建。
+    assert_eq!(*created.borrow(), 0, "不带修饰键的 n 不该新建");
+}
+
+/// 选中一条之后，Del 移入回收站、Space 切换启用。
+#[test]
+fn delete_and_space_reach_list_callbacks() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    ui.set_rows(ModelRc::new(VecModel::from(vec![row("a", "第一条")])));
+    ui.set_list_selected("a".into());
+    ui.show().unwrap();
+
+    let removed = Rc::new(RefCell::new(0));
+    {
+        let removed = removed.clone();
+        ui.on_list_remove(move || *removed.borrow_mut() += 1);
+    }
+    let toggled = Rc::new(RefCell::new(0));
+    {
+        let toggled = toggled.clone();
+        ui.on_list_toggle(move || *toggled.borrow_mut() += 1);
+    }
+    let window = ui.window();
+    ui.invoke_take_key_focus();
+    let press = |text: slint::SharedString| {
+        window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    };
+    press(slint::platform::Key::Delete.into());
+    press(" ".into());
+    assert_eq!(*removed.borrow(), 1, "Del 应移入回收站");
+    assert_eq!(*toggled.borrow(), 1, "Space 应切换启用");
+
+    // 没有选中项时这两个键都不该动手。
+    ui.set_list_selected("".into());
+    press(slint::platform::Key::Delete.into());
+    press(" ".into());
+    assert_eq!(*removed.borrow(), 1, "没选中时 Del 不动");
+    assert_eq!(*toggled.borrow(), 1, "没选中时 Space 不动");
 }
 
 /// 弹窗键盘：Esc 与 Enter 都是「知道了」，数字键选稍后，O 打开主窗口。

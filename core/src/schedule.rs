@@ -608,6 +608,121 @@ pub fn format_distance(from: DateTime<Local>, to: DateTime<Local>) -> String {
     format!("{}后", parts.join(" "))
 }
 
+/// 弹窗里「下次提醒」的推荐值：基于当前时间算下一个合适的时点，并说明怎么来的。
+///
+/// 之前弹窗里写死一个「明早 9:00」，下午三点弹出来的提醒点它要等十几个小时，
+/// 而它的实际计算还差几分钟（用的是「到今天 9 点的分钟数」再硬加一天）。
+/// 这里改成按当前时间推荐：工作时段内取下一个半点，时段外推到下一个 09:00。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnoozeSuggestion {
+    /// 距现在多少分钟；给「稍后」用，至少 1。
+    pub minutes: u32,
+    /// 目标时间的短文案，例如「今天 10:30」「明天 09:00」。
+    pub label: String,
+    /// 计算依据，弹窗里直接展示，让用户知道这个点是怎么来的。
+    pub basis: String,
+}
+
+/// 工作时段：区间内按半点顺延，区间外一律推到下一个 09:00。
+pub const WORK_START_HOUR: u32 = 9;
+pub const WORK_END_HOUR: u32 = 18;
+/// 推荐值至少要比现在晚这么多分钟，否则「稍后」刚设完就响，等于没设。
+const MIN_SUGGEST_GAP_MINUTES: i64 = 15;
+
+/// 按当前时间推荐下一次提醒的时点。
+pub fn suggest_next_point(now: DateTime<Local>) -> SnoozeSuggestion {
+    let start = at_clock(now.date_naive(), WORK_START_HOUR, 0);
+    let end = at_clock(now.date_naive(), WORK_END_HOUR, 0);
+    let next_start = at_clock(now.date_naive() + Duration::days(1), WORK_START_HOUR, 0);
+    // 已经下班：下一个工作时段起点，也就是明天 09:00。
+    // 其余情况（还没上班 / 正在上班）统一走「至少 15 分钟后的第一个半点」，
+    // 再拿开工点兜底——否则 08:59 会推荐出 09:00 这种「一分钟后再响」的点。
+    let target = if now >= end {
+        next_start
+    } else {
+        let earliest = now + Duration::minutes(MIN_SUGGEST_GAP_MINUTES);
+        let mut candidate = ceil_to_half_hour(earliest);
+        if candidate < start {
+            candidate = start;
+        }
+        // 顺延出工作时段就没意义了：与其 18:30 再弹一次，不如等明天开工。
+        if candidate >= end {
+            candidate = next_start;
+        }
+        candidate
+    };
+    let minutes = (target - now).num_minutes().max(1);
+    let label = format_point(target, now, false);
+    let window = format!("{:02}:00–{:02}:00", WORK_START_HOUR, WORK_END_HOUR);
+    let basis = if now < start {
+        format!(
+            "依据：现在 {} 早于工作时段 {}，取最近的可用点 {}",
+            now.format("%H:%M"),
+            window,
+            target.format("%H:%M")
+        )
+    } else if now >= end {
+        format!(
+            "依据：现在 {} 已过工作时段 {}，取下一个开工点 明天 {:02}:00",
+            now.format("%H:%M"),
+            window,
+            WORK_START_HOUR
+        )
+    } else {
+        format!(
+            "依据：工作时段 {} 内，取 15 分钟后的下一个整点或半点 {}",
+            window,
+            target.format("%H:%M")
+        )
+    };
+    SnoozeSuggestion {
+        minutes: u32::try_from(minutes).unwrap_or(1).max(1),
+        label,
+        basis,
+    }
+}
+
+/// 把某个本地日期的 H:00 转成时刻；夏令时跳过或重复时退到最近的有效时刻。
+fn at_clock(day: chrono::NaiveDate, hour: u32, minute: u32) -> DateTime<Local> {
+    let naive = day
+        .and_hms_opt(hour, minute, 0)
+        .unwrap_or_else(|| day.and_hms_opt(0, 0, 0).expect("日期合法"));
+    match Local.from_local_datetime(&naive) {
+        chrono::LocalResult::Single(value) | chrono::LocalResult::Ambiguous(value, _) => value,
+        // 这个钟点在时区切换时不存在（例如 02:30 被跳过）：往后挪一小时再试。
+        chrono::LocalResult::None => Local
+            .from_local_datetime(&(naive + Duration::hours(1)))
+            .single()
+            .unwrap_or_else(|| {
+                Local
+                    .from_local_datetime(&(naive + Duration::hours(2)))
+                    .unwrap()
+            }),
+    }
+}
+
+/// 向上取整到下一个整点或半点。
+fn ceil_to_half_hour(at: DateTime<Local>) -> DateTime<Local> {
+    let minute = at.minute();
+    let second = at.second();
+    let base = at
+        .with_second(0)
+        .and_then(|value| value.with_nanosecond(0))
+        .unwrap_or(at);
+    let step = if minute < 30 {
+        30 - minute
+    } else {
+        60 - minute
+    };
+    // 正好落在整点/半点且没有余秒时不再往前推一格。
+    let bumped = if second == 0 && (minute == 0 || minute == 30) {
+        base
+    } else {
+        base + Duration::minutes(i64::from(step))
+    };
+    at_clock(bumped.date_naive(), bumped.hour(), bumped.minute())
+}
+
 /// 概览「今天时间线」里的一行。kind：fired / snooze / missed / pending / now。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimelineEntry {
@@ -859,6 +974,71 @@ mod tests {
             priority: Priority::Normal,
             max_snooze: None,
             action: None,
+        }
+    }
+
+    /// 推荐值要跟着当前时间走：工作时段内顺延到半点，时段外推到下一个开工点。
+    #[test]
+    fn suggest_next_point_follows_work_hours() {
+        // 工作时段内：从「现在 + 15 分钟」往上取最近的整点/半点。
+        let got = suggest_next_point(fixed(2026, 10, 20, 10, 5, 0));
+        assert_eq!(got.label, "今天 10:30", "10:05 → 下一个半点 10:30");
+        assert_eq!(got.minutes, 25);
+        assert!(
+            got.basis.contains("10:30"),
+            "依据里要写出取到的点：{}",
+            got.basis
+        );
+
+        // 刚好落在半点上：再加 15 分钟就跨到下一格，不能原地不动。
+        let got = suggest_next_point(fixed(2026, 10, 20, 10, 30, 0));
+        assert_eq!(got.label, "今天 11:00", "10:30 → 11:00，避免立刻再响");
+
+        // 还差几分钟就到半点：也要跨过去，保证至少 15 分钟间隔。
+        let got = suggest_next_point(fixed(2026, 10, 20, 10, 20, 0));
+        assert_eq!(
+            got.label, "今天 11:00",
+            "10:20 距 10:30 只剩 10 分钟，取 11:00"
+        );
+
+        // 上班前：等今天开工。
+        let got = suggest_next_point(fixed(2026, 10, 20, 7, 40, 0));
+        assert_eq!(got.label, "今天 09:00");
+        assert_eq!(got.minutes, 80);
+
+        // 下班后：等明天开工，而不是「再加一天」那种差几分钟的算法。
+        let got = suggest_next_point(fixed(2026, 10, 20, 23, 6, 0));
+        assert_eq!(got.label, "明天 09:00");
+        assert_eq!(got.minutes, 9 * 60 + 54, "23:06 到明天 09:00 是 594 分钟");
+        assert!(got.basis.contains("已过工作时段"), "依据：{}", got.basis);
+
+        // 临近下班：顺延出工作时段就没意义，直接推到明天开工。
+        let got = suggest_next_point(fixed(2026, 10, 20, 17, 55, 0));
+        assert_eq!(got.label, "明天 09:00", "17:55 + 15 分钟已过 18:00");
+    }
+
+    /// 跨天时「明天 / 后天」要说清楚，分钟数不能算少。
+    #[test]
+    fn suggest_next_point_never_lands_in_the_past() {
+        for (hour, minute) in [
+            (0u32, 0u32),
+            (8, 59),
+            (9, 0),
+            (12, 0),
+            (17, 45),
+            (18, 0),
+            (23, 59),
+        ] {
+            let now = fixed(2026, 10, 20, hour, minute, 0);
+            let got = suggest_next_point(now);
+            assert!(
+                got.minutes >= 1,
+                "{hour}:{minute} 的推荐值分钟数异常：{got:?}"
+            );
+            assert!(
+                got.minutes > 24 * 60 || got.minutes >= 15,
+                "{hour}:{minute} 推荐得太近：{got:?}"
+            );
         }
     }
 
