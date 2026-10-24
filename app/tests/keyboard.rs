@@ -117,6 +117,45 @@ fn list_keeps_arrow_keys_in_both_views() {
     assert_eq!(*moves.borrow(), 2, "编辑页里焦点仍在侧栏，方向键照样翻列表");
 }
 
+/// Esc 的退层顺序：有关键字先清搜索，有多选/回收站先退出，最后才把焦点交回列表。
+#[test]
+fn escape_clears_search_before_leaving_the_field() {
+    i_slint_backend_testing::init_no_event_loop();
+    let ui = MainWindow::new().unwrap();
+    ui.set_rows(ModelRc::new(VecModel::from(vec![row("a", "第一条")])));
+    ui.show().unwrap();
+
+    let searches = Rc::new(RefCell::new(Vec::new()));
+    {
+        let searches = searches.clone();
+        ui.on_search_changed(move |text| searches.borrow_mut().push(text.to_string()));
+    }
+    let window = ui.window();
+    ui.invoke_take_key_focus();
+    let press = |text: slint::SharedString| {
+        window.dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    };
+
+    ui.set_search_text("报表".into());
+    press(slint::platform::Key::Escape.into());
+    assert_eq!(ui.get_search_text().as_str(), "", "Esc 应先清空搜索关键字");
+    assert_eq!(
+        searches.borrow().last().map(String::as_str),
+        Some(""),
+        "清空要同步通知 Rust 侧刷新列表"
+    );
+
+    // 已经是空的：Esc 就把焦点交回列表，不再重复清。
+    let before = searches.borrow().len();
+    press(slint::platform::Key::Escape.into());
+    assert_eq!(
+        searches.borrow().len(),
+        before,
+        "空关键字时 Esc 不该再触发一次搜索回调"
+    );
+}
+
 /// 焦点只落在窗口那一层时（比如点了编辑页的空白），方向键不能去翻列表，
 /// 但 Ctrl+N / Ctrl+S / Ctrl+F 这类全局键仍然要走到。
 #[test]

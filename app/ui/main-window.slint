@@ -989,6 +989,15 @@ export component MainWindow inherits Window {
             if (event.modifiers.control && event.text == "f" && !root.trash-mode) { search-box.take-focus(); return accept; }
             if (event.text == Key.Escape && root.settings-open) { root.settings-open = false; return accept; }
             if (event.text == Key.Escape && root.browser-open) { root.browse-cancel(); return accept; }
+            // Esc 按层退：先关浮层，再清掉搜索条件（列表被筛空时这是唯一的回头路），
+            // 最后才把键盘焦点交回列表。清完一次就不继续往下走，再按一下才真的离开输入框。
+            if (event.text == Key.Escape && root.search-text != "") {
+                root.search-text = "";
+                root.search-changed("");
+                return accept;
+            }
+            if (event.text == Key.Escape && root.select-mode) { root.multi-cancel(); return accept; }
+            if (event.text == Key.Escape && root.trash-mode) { root.trash-close(); return accept; }
             // Esc 还兼「退出输入框」：焦点在搜索框、快速添加或编辑表单里时，
             // 按一下把键盘交还列表，快捷键立刻回来。
             if (event.text == Key.Escape && !root.list-focused) { list-scope.focus(); return accept; }
@@ -1368,7 +1377,9 @@ export component MainWindow inherits Window {
                                             text <=> root.search-text;
                                             edited(t) => { root.search-changed(t); }
                                         }
-                                        Rectangle {
+                                        // 右侧键帽：空的时候提示 Ctrl+F，有内容时变成可点的「清空」。
+                                        // 以前搜完只能手动一个个删字，搜完想回到全部没有入口。
+                                        if root.search-text == "" : Rectangle {
                                             x: parent.width - 8px - 46px;
                                             y: 6px;
                                             width: 46px;
@@ -1386,6 +1397,32 @@ export component MainWindow inherits Window {
                                                 color: Theme.text3;
                                                 horizontal-alignment: center;
                                                 vertical-alignment: center;
+                                            }
+                                        }
+                                        if root.search-text != "" : Rectangle {
+                                            x: parent.width - 8px - 34px;
+                                            y: 6px;
+                                            width: 34px;
+                                            height: 20px;
+                                            border-radius: 4px;
+                                            border-width: 1px;
+                                            border-color: clear-area.has-hover ? Theme.pri-text : Theme.line2;
+                                            background: clear-area.has-hover ? Theme.pri-tint : Theme.bg;
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "清空";
+                                                font-size: 11px;
+                                                color: clear-area.has-hover ? Theme.pri-text : Theme.text3;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            clear-area := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.search-text = "";
+                                                    root.search-changed("");
+                                                }
                                             }
                                         }
                                     }
