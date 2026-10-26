@@ -237,6 +237,8 @@ struct Session {
     backup_clock: Arc<BackupClock>,
     /// 提醒数量上限（settings.json 的 reminder_cap）。
     reminder_cap: Cell<u32>,
+    /// 「转为提醒」：列表里点转换后，等编辑页加载完再把触发方式切到「延迟」。
+    convert_after_load: Cell<bool>,
 }
 
 /// 拿实例锁。after_update 时旧进程还在退出，锁可能要过一会儿才释放，先重试几轮。
@@ -406,6 +408,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         popup_screen_anchor: Cell::new(settings.popup_screen_anchor),
         backup_clock: Arc::new(BackupClock::default()),
         reminder_cap: Cell::new(clamp_reminder_cap(settings.reminder_cap)),
+        convert_after_load: Cell::new(false),
     });
 
     // 只读模式：数据损坏或版本比程序新。能看、能导出，但保存会被拒绝。
@@ -961,6 +964,28 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
         let session = session.clone();
         move || session.undo_trash()
     });
+    ui.on_todo_toggle({
+        let session = session.clone();
+        move |id| session.todo_toggle(id.as_str())
+    });
+    ui.on_convert_todo({
+        let session = session.clone();
+        move |id| session.convert_todo(id.as_str())
+    });
+    ui.on_show_todos({
+        let session = session.clone();
+        move || session.show_todos()
+    });
+    ui.on_quick_add_accepted({
+        let session = session.clone();
+        move |text| {
+            let (title, minutes) = parse_quick_input(text.as_str(), Local::now());
+            match minutes {
+                Some(minutes) => session.quick_create(title, i32::try_from(minutes).unwrap_or(1)),
+                None => session.quick_todo(title),
+            }
+        }
+    });
     ui.on_backup_dir_pick({
         let session = session.clone();
         move || session.open_backup_dir_browser()
@@ -1164,7 +1189,17 @@ impl Session {
                     ui.set_main_view("edit".into());
                 }
             }
-            Nav::Select(id) => self.load_id(&id),
+            Nav::Select(id) => {
+                self.load_id(&id);
+                if self.convert_after_load.take() {
+                    // 「转为提醒」：加载完把触发方式切到「延迟」，时间空着，
+                    // 保存校验会指出要填什么。切换即视为有改动。
+                    if let Some(ui) = self.ui.upgrade() {
+                        ui.set_main_view("edit".into());
+                        ui.set_kind("delay".into());
+                    }
+                }
+            }
         }
         self.refresh_list();
     }
@@ -1195,6 +1230,8 @@ impl Session {
         };
         self.applying.set(true);
         ui.set_kind(draft.kind.as_str().into());
+        ui.set_form_start_date(draft.start_date.clone().into());
+        ui.set_form_due_date(draft.due_date.clone().into());
         ui.set_form_title(draft.title.clone().into());
         ui.set_form_body(draft.body.clone().into());
         ui.set_form_minutes(draft.minutes.clone().into());
@@ -1301,6 +1338,8 @@ impl Session {
             title: ui.get_form_title().to_string(),
             body: ui.get_form_body().to_string(),
             kind: Kind::parse(ui.get_kind().as_str()),
+            start_date: ui.get_form_start_date().to_string(),
+            due_date: ui.get_form_due_date().to_string(),
             minutes: ui.get_form_minutes().to_string(),
             date: ui.get_form_date().to_string(),
             time: ui.get_form_time().to_string(),
@@ -1627,6 +1666,20 @@ impl Session {
         if id.is_empty() {
             return;
         }
+        // 待办的 Space 是「勾选 / 取消勾选」，不是启停。
+        let selected_is_todo = {
+            let store = lock_store(&self.store);
+            store
+                .reminders
+                .iter()
+                .find(|item| item.id == id)
+                .map(reminder_core::is_todo)
+                .unwrap_or(false)
+        };
+        if selected_is_todo {
+            self.todo_toggle(&id);
+            return;
+        }
         let enabled = {
             let store = lock_store(&self.store);
             store
@@ -1641,6 +1694,98 @@ impl Session {
         multi.insert(id);
         drop(multi);
         self.multi_set_enabled(!enabled);
+    }
+
+    /// 勾选 / 取消勾选一条待办。勾选记成确认（与弹窗「知道了」同字段），
+    /// 计入概览「今天已完成」。
+    fn todo_toggle(&self, id: &str) {
+        let now_ms = Local::now().timestamp_millis();
+        let mut store = lock_store(&self.store);
+        if let Some(reason) = store.persist_block_reason().map(str::to_string) {
+            drop(store);
+            self.toast(&reason);
+            return;
+        }
+        let Some(item) = store.reminders.iter_mut().find(|item| item.id == id) else {
+            return;
+        };
+        if !reminder_core::is_todo(item) {
+            return;
+        }
+        let done = item.acknowledged_at_ms.is_none();
+        let title = item.title.clone();
+        item.acknowledged_at_ms = if done { Some(now_ms) } else { None };
+        item.updated_at_ms = now_ms;
+        if let Err(error) = store.save() {
+            self.toast(&error);
+            return;
+        }
+        drop(store);
+        self.log.log(
+            "INFO",
+            &format!("待办{}：{title}", if done { "已完成" } else { "重新打开" }),
+        );
+        self.refresh_list();
+    }
+
+    /// 悬停操作「转为提醒」：打开编辑页并把触发方式切到「延迟」，时间由用户补。
+    fn convert_todo(&self, id: &str) {
+        self.convert_after_load.set(true);
+        self.request_nav(Nav::Select(id.to_string()));
+    }
+
+    /// 概览待办卡上的「去处理」：侧栏筛到「待办」组。
+    fn show_todos(&self) {
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_list_filter("todo".into());
+        }
+        self.refresh_list();
+    }
+
+    /// 快速添加的待办分支：不带时间档的纯文字直接落一张待办卡。
+    fn quick_todo(&self, title: String) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return;
+        }
+        let now = Local::now();
+        let mut draft = Draft::blank();
+        draft.title = title.clone();
+        draft.kind = Kind::Someday;
+        // 待办没有弹窗与铃声，这两项不参与。
+        draft.sound_enabled = false;
+        let mut store = lock_store(&self.store);
+        if let Some(reason) = store.persist_block_reason().map(str::to_string) {
+            drop(store);
+            self.toast(&reason);
+            return;
+        }
+        let cap = self.reminder_cap.get() as usize;
+        let count = store.active_count();
+        let reminder = match build_reminder_mapped(&draft, None, now, count, cap) {
+            Ok(reminder) => reminder,
+            Err(report) => {
+                drop(store);
+                show_report(&ui, &report);
+                self.toast("待办没有创建成功");
+                return;
+            }
+        };
+        let id = reminder.id.clone();
+        if let Err(error) = store.upsert(reminder) {
+            drop(store);
+            self.toast(&error);
+            return;
+        }
+        drop(store);
+        self.log.log("INFO", &format!("新建待办：{title}"));
+        self.refresh_list();
+        ui.set_quick_text("".into());
+        self.toast(&format!("已添加待办：{title}"));
+        let _ = id;
     }
 
     fn delete_loaded(&self) {
@@ -3552,6 +3697,16 @@ impl Session {
                     .is_some_and(|time| time.date_naive() == today)
             })
             .count();
+        let todo_open = active
+            .iter()
+            .filter(|item| reminder_core::is_todo(item) && item.acknowledged_at_ms.is_none())
+            .count();
+        let todo_done_today = active
+            .iter()
+            .filter(|item| reminder_core::is_todo(item) && item.acknowledged_on(now))
+            .count();
+        ui.set_todo_open_count(todo_open.to_string().into());
+        ui.set_todo_done_count(todo_done_today.to_string().into());
         ui.set_trash_count(trash_total.to_string().into());
         ui.set_tab_all(total.to_string().into());
         ui.set_tab_pending(pending.to_string().into());
@@ -3609,6 +3764,8 @@ impl Session {
                         sound_on: false,
                         is_last_in_group: true,
                         deleted_at_text: deleted_at_text.into(),
+                        todo: reminder_core::is_todo(item),
+                        todo_done: item.acknowledged_at_ms.is_some(),
                         // 回收站不分组，行里不带分组标题。
                         group: String::new().into(),
                         group_label: String::new().into(),
@@ -3672,6 +3829,8 @@ impl Session {
                             .map(|next| group_key(next, by_time, now) != keys[index])
                             .unwrap_or(true),
                         deleted_at_text: String::new().into(),
+                        todo: reminder_core::is_todo(item),
+                        todo_done: item.acknowledged_at_ms.is_some(),
                         group: keys[index].into(),
                         group_label: group_label(keys[index], by_time).into(),
                         group_count: counts
@@ -4571,9 +4730,6 @@ impl Session {
         }
     }
 
-    /// Linux：ksni 的注册是延后的，要等事件循环转起来才发生，所以建完先放着，
-    /// 稍后再回查会话总线确认图标有没有真的挂上去。
-    #[cfg(target_os = "linux")]
     /// 托盘起来了、而这次是后台启动（曾因为没有托盘临时显示过窗口）：
     /// 把主窗口藏回托盘，回到用户期望的「登录后只在托盘里待着」。
     fn settle_hidden_after_tray(&self) {
@@ -4587,6 +4743,9 @@ impl Session {
         self.log.log("INFO", "托盘已就绪，主窗口收回到后台");
     }
 
+    /// Linux：ksni 的注册是延后的，要等事件循环转起来才发生，所以建完先放着，
+    /// 稍后再回查会话总线确认图标有没有真的挂上去。
+    #[cfg(target_os = "linux")]
     fn confirm_tray_registration(self: &Rc<Self>) {
         let session = self.clone();
         slint::Timer::single_shot(Duration::from_millis(800), move || {
@@ -5057,6 +5216,7 @@ impl Session {
                     .unwrap_or_else(|| texts.when_text.clone())
             }
             reminder_core::Schedule::Cron { .. } => texts.when_text.clone(),
+            reminder_core::Schedule::Someday { .. } => texts.when_text.clone(),
         };
         self.open_popup(
             Notice {
@@ -5389,6 +5549,83 @@ fn restore_deleted_batch(reminders: &mut [Reminder], ids: &[String], deleted_at_
     restored
 }
 
+/// 快速添加分流：结尾带时间档（5m / 1h / 2d / 45 / 30分钟 / 21:30）的归提醒，
+/// 纯文字的归待办。返回 (去掉时间档的标题, 分钟数)；分钟数 None 表示按待办处理。
+fn parse_quick_input(text: &str, now: chrono::DateTime<Local>) -> (String, Option<i64>) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return (String::new(), None);
+    }
+    let Some((title, token)) = split_trailing_token(trimmed) else {
+        return (trimmed.to_string(), None);
+    };
+    if let Some((hour, minute)) = parse_hhmm_token(&token) {
+        return (title, Some(minutes_until_next(now, hour, minute)));
+    }
+    if let Some(minutes) = parse_duration_token(&token) {
+        return (title, Some(minutes));
+    }
+    (trimmed.to_string(), None)
+}
+
+/// 把结尾的一个空白分隔的词拆出来；整串只有一个词时返回 None（那是标题本身）。
+fn split_trailing_token(text: &str) -> Option<(String, String)> {
+    let index = text.rfind(char::is_whitespace)?;
+    let title = text[..index].trim();
+    let token = text[index..].trim();
+    if title.is_empty() || token.is_empty() {
+        return None;
+    }
+    Some((title.to_string(), token.to_string()))
+}
+
+/// 「21:30」这样的钟点档。
+fn parse_hhmm_token(token: &str) -> Option<(u32, u32)> {
+    let (hour, minute) = token.split_once(':')?;
+    if hour.len() != 2 || minute.len() != 2 {
+        return None;
+    }
+    let hour: u32 = hour.parse().ok()?;
+    let minute: u32 = minute.parse().ok()?;
+    if hour > 23 || minute > 59 {
+        return None;
+    }
+    Some((hour, minute))
+}
+
+/// 「45」「5m」「1h」「2d」「30分钟」「1小时」「2天」这样的时长档。
+fn parse_duration_token(token: &str) -> Option<i64> {
+    let token = token.trim().to_lowercase();
+    let (digits, unit): (String, String) = {
+        let chars: Vec<char> = token.chars().collect();
+        let split = chars
+            .iter()
+            .position(|c| !c.is_ascii_digit())
+            .unwrap_or(chars.len());
+        (
+            chars[..split].iter().collect(),
+            chars[split..].iter().collect(),
+        )
+    };
+    let value: i64 = digits.parse().ok()?;
+    let multiplier = match unit.as_str() {
+        "" => 1,
+        "m" | "min" | "分钟" => 1,
+        "h" | "小时" => 60,
+        "d" | "天" => 60 * 24,
+        _ => return None,
+    };
+    let minutes = value.checked_mul(multiplier)?;
+    if (1..=DELAY_MAX_MINUTES).contains(&minutes) {
+        Some(minutes)
+    } else {
+        None
+    }
+}
+
+/// 与 validate::DELAY_MAX 对齐的快速添加时长上限（分钟）。
+const DELAY_MAX_MINUTES: i64 = 525_600;
+
 fn dismiss_popup(popups: &Rc<RefCell<Vec<PopupSlot>>>, id: u64, hide: bool) {
     let weak = {
         let slots = popups.borrow();
@@ -5475,6 +5712,7 @@ fn banner_text(loaded: Option<&Reminder>, draft: &Draft) -> String {
             Kind::Delay => "已暂停。重新勾选并保存后，会从当前时间重新计时。".into(),
             Kind::At => "已暂停。重新勾选并保存后，会按指定时间触发。".into(),
             Kind::Cron => "已暂停。重新勾选并保存后，从下一周期继续。".into(),
+            Kind::Someday => "已暂停。重新勾选并保存后，待办照常等你勾选。".into(),
         }
     } else {
         String::new()
@@ -5600,7 +5838,23 @@ fn contains_query(reminder: &Reminder, query: &str) -> bool {
         }
 }
 
+/// 待办的截止日期（毫秒）；不是待办或没填截止返回 None。
+fn todo_due_ms(reminder: &Reminder) -> Option<i64> {
+    match &reminder.schedule {
+        Schedule::Someday { due_at_ms, .. } => *due_at_ms,
+        _ => None,
+    }
+}
+
 fn bucket(reminder: &Reminder) -> &'static str {
+    // 待办不进提醒的状态组：没勾的在「待办」，勾掉的进「待办 · 已完成」。
+    if reminder_core::is_todo(reminder) {
+        return if reminder.acknowledged_at_ms.is_some() {
+            "todo-done"
+        } else {
+            "todo"
+        };
+    }
     if reminder.status == Status::Fired {
         // 点过「知道了」的单独算一组，和触发了但没处理的分开。
         if reminder.acknowledged_at_ms.is_some() {
@@ -5627,6 +5881,8 @@ fn group_key(reminder: &Reminder, by_time: bool, now: chrono::DateTime<Local>) -
 fn group_label(key: &str, by_time: bool) -> &'static str {
     if by_time {
         match key {
+            "todo" => "待办",
+            "todo-done" => "待办 · 已完成",
             "fired" => "待处理",
             "today" => "今天",
             "tomorrow" => "明天",
@@ -5638,6 +5894,8 @@ fn group_label(key: &str, by_time: bool) -> &'static str {
         }
     } else {
         match key {
+            "todo" => "待办",
+            "todo-done" => "待办 · 已完成",
             "pending" => "即将触发",
             "fired" => "今天已触发",
             "done" => "今天已完成",
@@ -5651,22 +5909,27 @@ fn group_label(key: &str, by_time: bool) -> &'static str {
 fn group_rank(key: &str, by_time: bool) -> u8 {
     if by_time {
         match key {
-            "fired" => 0,
-            "today" => 1,
-            "tomorrow" => 2,
-            "week" => 3,
-            "later" => 4,
-            "paused" => 5,
-            "done" => 6,
-            _ => 7,
+            // 待办压在最上面：没做完的事比将要响的铃更需要看见。
+            "todo" => 0,
+            "fired" => 1,
+            "today" => 2,
+            "tomorrow" => 3,
+            "week" => 4,
+            "later" => 5,
+            "paused" => 6,
+            "done" => 7,
+            "todo-done" => 8,
+            _ => 9,
         }
     } else {
         match key {
-            "pending" => 0,
-            "fired" => 1,
-            "done" => 2,
-            "paused" => 3,
-            _ => 4,
+            "todo" => 0,
+            "pending" => 1,
+            "fired" => 2,
+            "done" => 3,
+            "paused" => 4,
+            "todo-done" => 5,
+            _ => 6,
         }
     }
 }
@@ -5682,6 +5945,21 @@ fn order_within(
     let by_priority = right.priority.cmp(&left.priority);
     if by_priority != std::cmp::Ordering::Equal {
         return by_priority;
+    }
+    // 待办组内：有截止日期的按日期升序（逾期的自然最前），没截止的按创建时间倒序；
+    // 已勾选的按完成时间倒序。
+    if reminder_core::is_todo(left) && reminder_core::is_todo(right) {
+        if let (Some(left_done), Some(right_done)) =
+            (left.acknowledged_at_ms, right.acknowledged_at_ms)
+        {
+            return right_done.cmp(&left_done);
+        }
+        return match (todo_due_ms(left), todo_due_ms(right)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => right.created_at_ms.cmp(&left.created_at_ms),
+        };
     }
     if left.status == Status::Fired && right.status == Status::Fired {
         right
@@ -6793,6 +7071,8 @@ mod instant_popup_fields {
             badge_kind: String::new().into(),
             selected: false,
             checked: false,
+            todo: false,
+            todo_done: false,
             sound_on: false,
             is_last_in_group: true,
             deleted_at_text: String::new().into(),
@@ -6881,6 +7161,39 @@ mod instant_popup_fields {
             "要写清计算依据：{}",
             popup.get_next_time_basis()
         );
+    }
+
+    /// 快速添加分流：带时间档走提醒，纯文字走待办；标题里的时间档要被剥掉。
+    #[test]
+    fn quick_input_routes_by_trailing_token() {
+        use chrono::TimeZone as _;
+        let now = Local
+            .with_ymd_and_hms(2026, 10, 27, 12, 0, 0)
+            .single()
+            .unwrap();
+        let (title, minutes) = parse_quick_input("喂猫 5m", now);
+        assert_eq!(title, "喂猫");
+        assert_eq!(minutes, Some(5));
+        let (title, minutes) = parse_quick_input("整理文档 1h", now);
+        assert_eq!(title, "整理文档");
+        assert_eq!(minutes, Some(60));
+        let (title, minutes) = parse_quick_input("交表 2d", now);
+        assert_eq!(minutes, Some(60 * 24 * 2));
+        assert_eq!(title, "交表");
+        // 纯数字按分钟算。
+        let (_, minutes) = parse_quick_input("起身活动 45", now);
+        assert_eq!(minutes, Some(45));
+        // 钟点档按到点的分钟差算（内部走 minutes_until_next，过了点顺延明天）。
+        let (_, minutes) = parse_quick_input("开会 21:30", now);
+        assert_eq!(minutes, Some(9 * 60 + 30));
+        // 没有档位：整句是待办标题。
+        let (title, minutes) = parse_quick_input("买猫粮", now);
+        assert_eq!(title, "买猫粮");
+        assert_eq!(minutes, None);
+        // 只有一个词、结尾是数字：那是标题，不是时长。
+        let (title, minutes) = parse_quick_input("买2瓶水", now);
+        assert_eq!(title, "买2瓶水");
+        assert_eq!(minutes, None);
     }
 
     /// 撤销恢复：只还原删除时间戳仍匹配的条目，手动恢复过的不动。
