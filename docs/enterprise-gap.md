@@ -82,6 +82,8 @@
 - Linux 托盘分两套：Cinnamon / Xfce / MATE 走 XEmbed；KDE 和带 StatusNotifier 的桌面走 Slint 托盘。
   会话里始终没有 StatusNotifier 宿主（裸 wlroots 合成器）时仍然没有托盘图标，只能靠再次运行程序唤回主窗口。
 - 没有签名的 Windows 安装包、macOS 公证包和 Linux 软件包。现在是一个可执行文件，发行和升级都要手工替换。
+  （v1.2 起：deb 打包脚本已就位 `packaging/deb.sh`，压缩包脚本本就有；剩余缺口是签名与公证——需要维护者的
+  GPG / Developer ID / 代码签名证书，以及 rpm / MSI / dmg 与 AppImage 的其余格式。）
 - 多显示器按光标所在屏幕弹出（纯 Wayland 拿不到全局光标，退回主屏），没有「记住上次屏幕」的策略。
 - 高对比度、放大镜和屏幕阅读器没有做过系统级验收。控件有 accessible-label，但没有和系统高对比主题联动。
 

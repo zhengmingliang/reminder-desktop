@@ -129,6 +129,11 @@ cargo build --release -p reminder-desktop
 
 Linux 运行时需要 `libfontconfig`、`libasound`、`libxkbcommon`、`libxcb`。编译时如果没有 `fontconfig.pc`，本目录的 `.cargo/config.toml` 会使用 `packaging/pkgconfig/fontconfig.pc`。有开发包时也可以直接安装 `libfontconfig1-dev`。
 
+### 打包分发
+
+- `packaging/package.sh`：压缩包（Linux / macOS 出 `.tar.gz`，Windows 出 `.zip`），带 sha256；给了 macOS / Windows 签名凭据就顺手签名公证
+- `packaging/deb.sh`：Debian / Ubuntu 的 `.deb` 安装包（二进制 + 桌面入口 + 图标落到 `/usr/share`）。依赖只声明直接链接的 `libasound2 / libc6 / libfontconfig1 / libfreetype6`，其余由 apt 沿依赖闭包装上；脚本会用 ldd 断言清单与二进制一致，新增动态库时会拒绝打包。产出未签名包，签名需要维护者的 GPG 密钥（`debsign`），不在脚本范围内
+
 和成熟企业通知产品的差距写在 `docs/enterprise-gap.md`。
 
 Windows 发布构建不弹控制台。macOS 的菜单栏图标由 Slint 的状态项实现。
