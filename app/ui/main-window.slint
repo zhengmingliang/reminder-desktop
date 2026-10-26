@@ -861,6 +861,10 @@ export component MainWindow inherits Window {
     in-out property <string> data-dir-status: "";
     /// 设置面板里的托盘现状：走的哪条路，没有托盘时怎么唤回主窗口。
     in-out property <string> tray-status: "";
+    // 定时备份间隔（分钟）：0 关 / 60 / 360 / 1440；持久化在 settings.json。
+    in-out property <int> backup-interval: 360;
+    // 设置面板里备份目录的当前值说明。
+    in-out property <string> backup-dir-hint: "";
 
     callback search-changed(string);
     callback filter-changed(string);
@@ -883,6 +887,9 @@ export component MainWindow inherits Window {
     callback duplicate-request();
     callback skip-next();
     callback backup();
+    callback backup-interval-changed(int);
+    callback backup-dir-pick();
+    callback backup-dir-reset();
     callback preview-popup();
     callback preview-sound();
     callback browse-open();
@@ -3912,6 +3919,62 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 text: "把全部提醒导出为备份文件，可用于迁移或恢复";
+                                font-size: 12px;
+                                color: Theme.text3;
+                                wrap: word-wrap;
+                            }
+
+                            Text { text: "定时备份"; font-size: 14px; font-weight: 600; color: Theme.text; }
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 6px;
+                                background: Theme.seg;
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    SegBtn { label: "关"; active: root.backup-interval == 0; clicked => { root.backup-interval-changed(0); } }
+                                    SegBtn { label: "1 小时"; active: root.backup-interval == 60; clicked => { root.backup-interval-changed(60); } }
+                                    SegBtn { label: "6 小时"; active: root.backup-interval == 360; clicked => { root.backup-interval-changed(360); } }
+                                    SegBtn { label: "每天"; active: root.backup-interval == 1440; clicked => { root.backup-interval-changed(1440); } }
+                                }
+                            }
+                            Text {
+                                text: "到点自动把全部提醒备份一次，最多保留 10 份；程序没在跑的时段不补";
+                                font-size: 12px;
+                                color: Theme.text3;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "备份目录";
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Btn {
+                                    label: "更改…";
+                                    pad-x: 10px;
+                                    font-size: 12px;
+                                    clicked => { root.backup-dir-pick(); }
+                                }
+                                Btn {
+                                    label: "恢复默认";
+                                    pad-x: 10px;
+                                    font-size: 12px;
+                                    clicked => { root.backup-dir-reset(); }
+                                }
+                            }
+                            Text {
+                                text: root.backup-dir-hint;
+                                font-size: 12px;
+                                color: Theme.text3;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: "崩溃回退用的 .bak 始终留在数据文件旁边，不随目录走；换目录后旧的备份原地保留";
                                 font-size: 12px;
                                 color: Theme.text3;
                                 wrap: word-wrap;

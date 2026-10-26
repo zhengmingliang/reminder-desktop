@@ -44,8 +44,25 @@ impl ThemeMode {
 /// 弹窗一直没被处理时，默认每隔多少分钟再响一次。
 pub const DEFAULT_REPEAT_MINUTES: u32 = 5;
 
+/// 定时备份默认每 6 小时一次；设为 0 表示关闭。
+pub const DEFAULT_BACKUP_INTERVAL_MINUTES: u32 = 360;
+
 fn default_repeat_minutes() -> u32 {
     DEFAULT_REPEAT_MINUTES
+}
+
+fn default_backup_interval_minutes() -> u32 {
+    DEFAULT_BACKUP_INTERVAL_MINUTES
+}
+
+/// 定时备份间隔：0 表示关闭，其余夹到 60-1440 分钟（1 小时到 1 天）。
+/// 设置面板只提供 0 / 60 / 360 / 1440 四档，这里兜住手改 settings.json 的离谱值。
+pub fn clamp_backup_interval_minutes(minutes: u32) -> u32 {
+    if minutes == 0 {
+        0
+    } else {
+        minutes.clamp(60, 1440)
+    }
 }
 
 fn default_hotkey_enabled() -> bool {
@@ -345,6 +362,12 @@ pub struct Settings {
     /// 只存坐标不存索引，因为显示器顺序在重启后可能变化。
     #[serde(default)]
     pub popup_screen_anchor: Option<(i32, i32)>,
+    /// 定时备份间隔（分钟）；0 表示关闭。到点把全部提醒写成一份带时间戳的副本。
+    #[serde(default = "default_backup_interval_minutes")]
+    pub backup_interval_minutes: u32,
+    /// 备份目录；空表示用数据目录。崩溃回退用的 `.bak` 始终留在数据文件旁边。
+    #[serde(default)]
+    pub backup_dir: String,
 }
 
 impl Default for Settings {
@@ -366,6 +389,8 @@ impl Default for Settings {
             snooze_minutes: DEFAULT_SNOOZE_MINUTES,
             popup_screen: PopupScreen::default(),
             popup_screen_anchor: None,
+            backup_interval_minutes: DEFAULT_BACKUP_INTERVAL_MINUTES,
+            backup_dir: String::new(),
         }
     }
 }
@@ -450,7 +475,24 @@ mod tests {
             "老设置里没有屏幕策略，应默认跟随光标"
         );
         assert_eq!(loaded.popup_screen_anchor, None);
+        assert_eq!(
+            loaded.backup_interval_minutes, DEFAULT_BACKUP_INTERVAL_MINUTES,
+            "老设置里没有定时备份，应默认每 6 小时"
+        );
+        assert_eq!(
+            loaded.backup_dir, "",
+            "老设置里没有备份目录，应默认用数据目录"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 定时备份间隔只认 0（关）与 60-1440 分钟，其余值收进范围。
+    #[test]
+    fn backup_interval_clamps_to_known_range() {
+        assert_eq!(clamp_backup_interval_minutes(0), 0);
+        assert_eq!(clamp_backup_interval_minutes(30), 60);
+        assert_eq!(clamp_backup_interval_minutes(360), 360);
+        assert_eq!(clamp_backup_interval_minutes(10_080), 1440);
     }
 
     #[test]
@@ -478,6 +520,8 @@ mod tests {
                 snooze_minutes: 20,
                 popup_screen: PopupScreen::Remember,
                 popup_screen_anchor: Some((1920, 0)),
+                backup_interval_minutes: 1440,
+                backup_dir: "/srv/reminder-backups".into(),
             },
         )
         .unwrap();
@@ -499,6 +543,11 @@ mod tests {
         assert_eq!(loaded.snooze_minutes, 20, "默认稍后时长要如实存回来");
         assert_eq!(loaded.popup_screen, PopupScreen::Remember);
         assert_eq!(loaded.popup_screen_anchor, Some((1920, 0)));
+        assert_eq!(
+            loaded.backup_interval_minutes, 1440,
+            "定时备份间隔要如实存回来"
+        );
+        assert_eq!(loaded.backup_dir, "/srv/reminder-backups");
         assert_eq!(
             clamp_snooze_minutes(0),
             SNOOZE_MINUTES_MIN,

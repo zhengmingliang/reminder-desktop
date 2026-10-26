@@ -11,18 +11,18 @@ use chrono::{DateTime, Datelike, Local, Offset};
 use reminder_core::update::{is_newer, Manifest};
 use reminder_core::validate::{arm_snooze, clear_skip, skip_next_occurrence};
 use reminder_core::{
-    check_sound_file, clamp_snooze_minutes, clamp_trash_keep_days, default_main, default_new,
-    format_point, in_quiet_hours, inspect, load_settings, millis_to_local, parse_hotkey,
-    save_settings, settings_path, tag_rgb, valid_hhmm, DndMode, Draft, Hotkey, Kind, PopupScreen,
-    Priority, Reminder, Report, Schedule, SortMode, Status, Store, ThemeMode,
-    DEFAULT_SNOOZE_MINUTES, DEFAULT_TRASH_KEEP_DAYS,
+    check_sound_file, clamp_backup_interval_minutes, clamp_snooze_minutes, clamp_trash_keep_days,
+    default_main, default_new, format_point, in_quiet_hours, inspect, load_settings,
+    millis_to_local, parse_hotkey, save_settings, settings_path, tag_rgb, valid_hhmm, DndMode,
+    Draft, Hotkey, Kind, PopupScreen, Priority, Reminder, Report, Schedule, SortMode, Status,
+    Store, ThemeMode, DEFAULT_SNOOZE_MINUTES, DEFAULT_TRASH_KEEP_DAYS,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
 use crate::hotkey::{self, HotkeyCommand};
 use crate::instance::{self, Launch};
 use crate::logutil::Logger;
-use crate::runtime::{self, Notice, Player, Wake, AUDIO_FAIL_WARN_THRESHOLD};
+use crate::runtime::{self, BackupClock, Notice, Player, Wake, AUDIO_FAIL_WARN_THRESHOLD};
 use crate::session::SessionKind;
 use crate::xembed_tray::{self, TrayCommand};
 
@@ -56,6 +56,8 @@ enum Nav {
 enum BrowserMode {
     Sound,
     Import,
+    /// 挑备份目录：确认的是浏览到的目录本身。
+    BackupDir,
 }
 
 /// 托盘图标最终落在哪条实现上。设置面板要照这个向用户解释现状。
@@ -210,6 +212,8 @@ struct Session {
     popup_screen: Cell<PopupScreen>,
     /// 「记住上次」的锚点（上次弹窗屏幕的左上角坐标）。
     popup_screen_anchor: Cell<Option<(i32, i32)>>,
+    /// 定时备份节拍：间隔跟着 settings.json 走，调度线程每个 tick 查一次。
+    backup_clock: Arc<BackupClock>,
 }
 
 /// 拿实例锁。after_update 时旧进程还在退出，锁可能要过一会儿才释放，先重试几轮。
@@ -377,6 +381,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         hidden_pending_tray: Cell::new(false),
         popup_screen: Cell::new(settings.popup_screen),
         popup_screen_anchor: Cell::new(settings.popup_screen_anchor),
+        backup_clock: Arc::new(BackupClock::default()),
     });
 
     // 只读模式：数据损坏或版本比程序新。能看、能导出，但保存会被拒绝。
@@ -423,6 +428,23 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
     );
     session.cleanup_trash();
 
+    // 备份目录：要在每日快照之前应用，快照才会跟着写进配置的目录。
+    // 目录建不出来（权限、路径被文件占用）就退回数据目录，并用日志说明。
+    if !settings.backup_dir.trim().is_empty() {
+        if let Err(error) =
+            lock_store(&store).set_backup_dir(Some(PathBuf::from(settings.backup_dir.trim())))
+        {
+            log.log("WARN", &format!("备份目录不可用，退回数据目录：{error}"));
+        }
+    }
+    session
+        .backup_clock
+        .set_interval(clamp_backup_interval_minutes(
+            settings.backup_interval_minutes,
+        ));
+    ui.set_backup_interval(clamp_backup_interval_minutes(settings.backup_interval_minutes) as i32);
+    session.update_backup_dir_hint();
+
     // 主文件坏过、这次是拿备份恢复回来的，要明确告诉用户，别让「数据变少了」变成玄学。
     if lock_store(&store).repaired_from_backup() {
         log.log("WARN", "提醒数据损坏，已用上一份备份恢复");
@@ -435,6 +457,8 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         Ok(None) => {}
         Err(error) => log.log("WARN", &format!("自动备份失败：{error}")),
     }
+    // 启动快照算一次备份点，定时备份从现在起算间隔。
+    session.backup_clock.touch();
 
     wire(&ui, &session);
     // 没有 XEmbed 托盘时试一次 StatusNotifier；注册失败会由定时器接着重试。
@@ -552,7 +576,13 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         // 不显式要一次的话，↑↓ / Enter / Del 这些快捷键在打开窗口后全是哑的。
         ui.invoke_take_key_focus();
     }
-    runtime::spawn_scheduler(store, session.wake.clone(), notice_tx, log.clone());
+    runtime::spawn_scheduler(
+        store,
+        session.wake.clone(),
+        notice_tx,
+        log.clone(),
+        session.backup_clock.clone(),
+    );
 
     let smoke_timer = slint::Timer::default();
     if smoke {
@@ -892,6 +922,18 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
     ui.on_backup({
         let session = session.clone();
         move || session.backup()
+    });
+    ui.on_backup_interval_changed({
+        let session = session.clone();
+        move |minutes| session.set_backup_interval(minutes)
+    });
+    ui.on_backup_dir_pick({
+        let session = session.clone();
+        move || session.open_backup_dir_browser()
+    });
+    ui.on_backup_dir_reset({
+        let session = session.clone();
+        move || session.apply_backup_dir(String::new())
     });
     ui.on_recovery_pick({
         let session = session.clone();
@@ -2618,10 +2660,94 @@ impl Session {
         let result = lock_store(&self.store).backup();
         match result {
             Ok(path) => {
+                // 手动备份也算一个备份点，定时备份从现在重新起算。
+                self.backup_clock.touch();
                 self.refresh_backups();
                 self.toast(&format!("已备份到 {}", path.display()));
             }
             Err(error) => self.toast(&error),
+        }
+    }
+
+    /// 设置面板改定时备份间隔：夹到 0 / 60-1440 后落盘，并同步给调度线程。
+    fn set_backup_interval(&self, minutes: i32) {
+        let minutes = clamp_backup_interval_minutes(u32::try_from(minutes.max(0)).unwrap_or(0));
+        self.backup_clock.set_interval(minutes);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_backup_interval(minutes as i32);
+        }
+        let path = settings_path(&self.data_dir);
+        let mut settings = load_settings(&path);
+        settings.backup_interval_minutes = minutes;
+        if let Err(error) = save_settings(&path, &settings) {
+            self.log
+                .log("ERROR", &format!("定时备份设置保存失败：{error}"));
+            self.toast("定时备份设置未能保存");
+            return;
+        }
+        let text = match minutes {
+            0 => "定时备份已关闭".to_string(),
+            _ => format!("每 {} 分钟自动备份一次", minutes),
+        };
+        self.toast(&text);
+        self.log.log("INFO", &text);
+    }
+
+    /// 设置面板改备份目录：空串退回数据目录。目录建不出来时提示并保持原值。
+    fn apply_backup_dir(&self, raw: String) {
+        let trimmed = raw.trim().to_string();
+        let option = if trimmed.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(&trimmed))
+        };
+        if let Err(error) = lock_store(&self.store).set_backup_dir(option) {
+            self.toast(&error);
+            return;
+        }
+        let path = settings_path(&self.data_dir);
+        let mut settings = load_settings(&path);
+        settings.backup_dir = trimmed;
+        if let Err(error) = save_settings(&path, &settings) {
+            self.log.log("ERROR", &format!("备份目录保存失败：{error}"));
+            self.toast("备份目录未能保存");
+            return;
+        }
+        // 「从备份恢复」的列表跟着换到新目录；旧目录里的备份原地保留。
+        self.refresh_backups();
+        self.update_backup_dir_hint();
+        self.toast("备份目录已更新");
+        self.log.log(
+            "INFO",
+            &format!(
+                "备份目录改为 {}",
+                lock_store(&self.store).backup_location().display()
+            ),
+        );
+    }
+
+    /// 设置面板里备份目录那一行的当前值说明。
+    fn update_backup_dir_hint(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let location = lock_store(&self.store).backup_location();
+        ui.set_backup_dir_hint(format!("当前：{}", location.display()).into());
+    }
+
+    /// 打开目录浏览器挑备份目录；确认的是浏览到的目录本身，不是里面某个文件。
+    fn open_backup_dir_browser(&self) {
+        self.browser_mode.set(BrowserMode::BackupDir);
+        let start = lock_store(&self.store).backup_location();
+        *self.browser_dir.borrow_mut() = start.clone();
+        self.fill_dir(&start);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_browser_path(start.display().to_string().into());
+            ui.set_browser_picked("".into());
+            ui.set_browser_open(true);
+            ui.set_browser_title("选择备份目录".into());
+            ui.set_browser_action("使用此目录".into());
+            ui.set_browser_pick_sound(false);
         }
     }
 
@@ -3123,6 +3249,23 @@ impl Session {
         };
         let path = ui.get_browser_path().to_string();
         let file = PathBuf::from(path.trim());
+        // 目录模式：路径本身就是要确认的东西。填的是文件时取它所在的目录。
+        if self.browser_mode.get() == BrowserMode::BackupDir {
+            let dir = if file.is_dir() {
+                file
+            } else {
+                match file.parent().map(Path::to_path_buf) {
+                    Some(parent) if parent.is_dir() => parent,
+                    _ => {
+                        self.toast("这个路径不是目录");
+                        return;
+                    }
+                }
+            };
+            ui.set_browser_open(false);
+            self.apply_backup_dir(dir.display().to_string());
+            return;
+        }
         if file.is_dir() {
             self.browse_enter(file.display().to_string(), "dir".into());
             return;
@@ -3603,18 +3746,14 @@ impl Session {
             notice.body.clone()
         };
         match crate::notify::dispatch(&notice.title, &body) {
-            Ok(crate::notify::Dispatch::Routed) => self.log.log(
-                "INFO",
-                &format!("已路由到消息通知模块 id={}", notice.id),
-            ),
-            Ok(crate::notify::Dispatch::Local) => self.log.log(
-                "INFO",
-                &format!("已发送系统通知兜底 id={}", notice.id),
-            ),
-            Ok(crate::notify::Dispatch::Skipped) => {}
-            Err(error) => self
+            Ok(crate::notify::Dispatch::Routed) => self
                 .log
-                .log("WARN", &format!("通知未送达：{error}")),
+                .log("INFO", &format!("已路由到消息通知模块 id={}", notice.id)),
+            Ok(crate::notify::Dispatch::Local) => self
+                .log
+                .log("INFO", &format!("已发送系统通知兜底 id={}", notice.id)),
+            Ok(crate::notify::Dispatch::Skipped) => {}
+            Err(error) => self.log.log("WARN", &format!("通知未送达：{error}")),
         }
     }
 
@@ -5869,7 +6008,7 @@ fn apply_notice_fields(
     );
     popup.set_stack_count(stack);
     popup.set_repeat_minutes(i32::try_from(repeat_minutes).unwrap_or(0));
-    apply_suggestion(&popup);
+    apply_suggestion(popup);
 }
 
 /// 刷新弹窗里「下次再提醒」的推荐值与计算依据。

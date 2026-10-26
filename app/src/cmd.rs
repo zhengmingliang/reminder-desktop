@@ -177,7 +177,12 @@ fn import(data_dir: &Path, path: &str) -> Result<(), String> {
 }
 
 fn backup(data_dir: &Path) -> Result<(), String> {
-    let store = open_store(data_dir);
+    let mut store = open_store(data_dir);
+    // 备份目录跟界面共用 settings.json：界面配了外置目录，命令行也写进同一个地方。
+    let settings = reminder_core::load_settings(&reminder_core::settings_path(data_dir));
+    if !settings.backup_dir.trim().is_empty() {
+        store.set_backup_dir(Some(std::path::PathBuf::from(settings.backup_dir.trim())))?;
+    }
     let path = store.backup()?;
     println!("已备份到 {}", path.display());
     Ok(())

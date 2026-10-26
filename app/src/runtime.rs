@@ -2,7 +2,7 @@ use std::io::Cursor;
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use reminder_core::validate::{apply_fire, apply_skip, finish_snooze, mark_early_sent};
@@ -222,11 +222,53 @@ pub fn poke(wake: &Wake) {
     wake.1.notify_one();
 }
 
+/// 定时备份的节拍：间隔由设置面板改（0 表示关），调度线程每个 tick 查一次。
+/// 上次备份的时刻由界面与调度线程共同维护——启动快照和手动备份都会重新计时。
+pub struct BackupClock {
+    interval_minutes: AtomicU32,
+    last: Mutex<Option<Instant>>,
+}
+
+impl Default for BackupClock {
+    fn default() -> Self {
+        Self {
+            interval_minutes: AtomicU32::new(0),
+            last: Mutex::new(None),
+        }
+    }
+}
+
+impl BackupClock {
+    pub fn set_interval(&self, minutes: u32) {
+        self.interval_minutes.store(minutes, Ordering::Relaxed);
+    }
+
+    /// 刚做过一次备份（启动快照、手动或定时），重新计时。
+    pub fn touch(&self) {
+        let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
+        *last = Some(Instant::now());
+    }
+
+    /// 到点该备份了。间隔为 0 表示关闭；启动后还没备份过也视为到点，
+    /// 让第一次定时备份不会因为没人 touch 而被无限推迟。
+    pub fn due(&self) -> bool {
+        let minutes = self.interval_minutes.load(Ordering::Relaxed);
+        if minutes == 0 {
+            return false;
+        }
+        match *self.last.lock().unwrap_or_else(|error| error.into_inner()) {
+            Some(at) => at.elapsed() >= Duration::from_secs(u64::from(minutes) * 60),
+            None => true,
+        }
+    }
+}
+
 pub fn spawn_scheduler(
     store: Arc<Mutex<Store>>,
     wake: Wake,
     tx: mpsc::Sender<Vec<Notice>>,
     log: Arc<Logger>,
+    backup_clock: Arc<BackupClock>,
 ) {
     let _ = thread::Builder::new()
         .name("reminder-scheduler".into())
@@ -237,10 +279,33 @@ pub fn spawn_scheduler(
             if tick_result.is_err() {
                 log.log("ERROR", "调度线程发生异常，已恢复并继续");
             }
+            let backup_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                maybe_backup(&store, &backup_clock, &log);
+            }));
+            if backup_result.is_err() {
+                log.log("ERROR", "定时备份发生异常，已恢复并继续");
+            }
             let wait = wait_for(&store);
             let guard = wake.0.lock().unwrap_or_else(|error| error.into_inner());
             let _ = wake.1.wait_timeout(guard, wait);
         });
+}
+
+/// 到点就备份一次。先记时再动手：备份失败也有一个间隔的退避，
+/// 不会在调度循环里每几秒重试一次把日志刷满。
+fn maybe_backup(store: &Mutex<Store>, clock: &BackupClock, log: &Logger) {
+    if !clock.due() {
+        return;
+    }
+    clock.touch();
+    let result = {
+        let guard = store.lock().unwrap_or_else(|error| error.into_inner());
+        guard.backup()
+    };
+    match result {
+        Ok(path) => log.log("INFO", &format!("定时备份完成：{}", path.display())),
+        Err(error) => log.log("ERROR", &format!("定时备份失败：{error}")),
+    }
 }
 
 fn dispatch_due(store: &Mutex<Store>, tx: &mpsc::Sender<Vec<Notice>>, log: &Logger) {
@@ -460,5 +525,51 @@ mod tests {
         };
         let error = player.play_bytes(vec![0u8; 4]).unwrap_err();
         assert!(error.contains("未就绪"), "{error}");
+    }
+
+    /// 备份节拍：间隔 0 永远不到点；从没备份过视为到点；刚备份完不再到点。
+    #[test]
+    fn backup_clock_fires_only_when_due() {
+        let clock = BackupClock::default();
+        assert!(!clock.due(), "默认间隔 0 表示关闭");
+        clock.set_interval(60);
+        assert!(clock.due(), "启动后还没备份过应视为到点");
+        clock.touch();
+        assert!(!clock.due(), "刚备份完不应立刻又到点");
+        clock.set_interval(0);
+        assert!(!clock.due(), "间隔改回 0 后应关闭");
+    }
+
+    /// 到点时 maybe_backup 真的会写一份备份并重新计时；没到点时不动。
+    #[test]
+    fn scheduler_backup_writes_when_due_and_resets() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("rd-runtime-backup-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Arc::new(Mutex::new(Store::open(dir.join("reminders.json"))));
+        let log = Arc::new(Logger::open(dir.join("app.log")));
+        let clock = Arc::new(BackupClock::default());
+        clock.set_interval(60);
+        clock.touch();
+
+        maybe_backup(&store, &clock, &log);
+        assert!(
+            store.lock().unwrap().list_backups().is_empty(),
+            "刚 touch 过不该备份"
+        );
+
+        // 没法等 60 分钟，直接把上次备份的时刻拨回去，模拟间隔已过。
+        *clock.last.lock().unwrap() = Some(Instant::now() - Duration::from_secs(3600));
+        maybe_backup(&store, &clock, &log);
+        assert_eq!(
+            store.lock().unwrap().list_backups().len(),
+            1,
+            "到点应写出一份备份"
+        );
+        assert!(!clock.due(), "备份完应重新计时");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

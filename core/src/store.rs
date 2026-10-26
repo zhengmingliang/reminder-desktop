@@ -36,6 +36,8 @@ pub struct Store {
     pub reminders: Vec<Reminder>,
     persist_blocked: Option<Blocked>,
     repaired: bool,
+    /// 备份与按天快照的落盘目录；None 表示跟数据文件同目录。
+    backup_override: Option<PathBuf>,
 }
 
 impl Store {
@@ -53,6 +55,7 @@ impl Store {
                     reminders,
                     persist_blocked: None,
                     repaired,
+                    backup_override: None,
                 };
                 if repaired {
                     let _ = store.write_all();
@@ -68,12 +71,14 @@ impl Store {
                 reminders,
                 persist_blocked: Some(blocked),
                 repaired,
+                backup_override: None,
             },
             Load::Blocked(blocked) => Self {
                 path,
                 reminders: Vec::new(),
                 persist_blocked: Some(blocked),
                 repaired: false,
+                backup_override: None,
             },
         }
     }
@@ -339,7 +344,26 @@ impl Store {
         Ok(self.reminders.len())
     }
 
+    /// 指定备份与按天快照的落盘目录；None 退回数据文件同目录。
+    /// 目录不存在会尝试创建，创建失败返回错误、原目录保持不变。
+    /// 崩溃回退用的 `.bak` 不受影响，始终留在数据文件旁边——它是同目录原子替换的一部分。
+    pub fn set_backup_dir(&mut self, dir: Option<PathBuf>) -> Result<(), String> {
+        if let Some(path) = &dir {
+            fs::create_dir_all(path).map_err(|error| format!("无法创建备份目录：{error}"))?;
+        }
+        self.backup_override = dir;
+        Ok(())
+    }
+
+    /// 当前生效的备份目录（含按天快照与「立即备份」的副本）。
+    pub fn backup_location(&self) -> PathBuf {
+        self.backup_dir()
+    }
+
     fn backup_dir(&self) -> PathBuf {
+        if let Some(dir) = &self.backup_override {
+            return dir.clone();
+        }
         self.path
             .parent()
             .unwrap_or_else(|| Path::new("."))
@@ -838,6 +862,48 @@ mod tests {
         assert_eq!(backups.len(), 2);
         assert_ne!(backups[0], saved);
         assert!(read_data(&backups[0]).unwrap().reminders.is_empty());
+    }
+
+    /// 指定了备份目录后，备份与按天快照都写到那里；`.bak` 仍留在数据文件旁边，
+    /// 目录建不出来时报错并保留原目录。
+    #[test]
+    fn backups_follow_the_configured_directory() {
+        let path = temp_path("backupdir");
+        let data_dir = path.parent().unwrap().to_path_buf();
+        let backup_dir = data_dir.parent().unwrap().join("backup-spot");
+        let mut store = Store::open(path.clone());
+        store.upsert(one()).unwrap();
+
+        store.set_backup_dir(Some(backup_dir.clone())).unwrap();
+        assert_eq!(store.backup_location(), backup_dir);
+        assert!(backup_dir.is_dir(), "目录不存在时应顺手创建");
+
+        let copy = store.backup().unwrap();
+        assert!(copy.starts_with(&backup_dir), "立即备份应落在新目录");
+        let snap = store.daily_backup().unwrap().expect("快照应写进新目录");
+        assert!(snap.starts_with(&backup_dir));
+        assert!(
+            store.list_backups().contains(&copy),
+            "「从备份恢复」的列表应来自新目录"
+        );
+
+        store.upsert(one()).unwrap();
+        assert!(
+            backup_path(&path).exists(),
+            ".bak 是崩溃回退的一部分，必须留在数据文件旁边"
+        );
+
+        // 数据文件自己的路径不能当目录用：创建失败且原目录保持不变。
+        let error = store.set_backup_dir(Some(path.clone()));
+        assert!(error.is_err(), "把文件当目录应报错");
+        assert_eq!(store.backup_location(), backup_dir, "失败后应保留原目录");
+
+        // 退回 None：备份回到数据目录。
+        store.set_backup_dir(None).unwrap();
+        assert_eq!(store.backup_location(), data_dir);
+
+        let _ = fs::remove_dir_all(&data_dir);
+        let _ = fs::remove_dir_all(&backup_dir);
     }
 
     /// 合并导入：新 id 进来，已有 id 原样保留，回收站里的不带。
