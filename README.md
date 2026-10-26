@@ -162,7 +162,7 @@ Windows：配置 `WINDOWS_CERT_PFX_BASE64`（.pfx 的 Base64）与 `WINDOWS_CERT
 - `reminders.json`：提醒本体
 - `reminders.json.bak`：上一份；`reminders-YYYYMMDD.json`：按天的快照（最多 10 份，含 `.bak`）
 - `settings.json`：主题、勿扰、快捷键、排列方式、回收站保留期、更新地址等
-- `app.log`：运行日志（超过 1 MB 轮转成 `app.log.1`）
+- `app.log`：运行日志（超过 1 MB 轮转一次，保留 `app.log.1` … `app.log.5` 五份历史，更早的删掉）
 - `export/`：导出的 JSON 与 `.ics`
 - `updates/`：下载下来的更新包
 - `instance.lock`：单实例锁；`show.request`：第二个实例留下的「请把窗口打开」请求
