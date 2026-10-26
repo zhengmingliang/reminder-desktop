@@ -138,15 +138,27 @@ pub fn build_reminder(
     now: DateTime<Local>,
     existing_count: usize,
 ) -> Result<Reminder, Report> {
+    build_reminder_with_cap(draft, previous, now, existing_count, REMINDER_CAP)
+}
+
+/// 同 build_reminder，但数量上限由调用方给（settings.json 的 reminder_cap）。
+/// 回收站里的条目不占额度，调用方应传「正常列表」的条数。
+pub fn build_reminder_with_cap(
+    draft: &Draft,
+    previous: Option<&Reminder>,
+    now: DateTime<Local>,
+    existing_count: usize,
+    cap: usize,
+) -> Result<Reminder, Report> {
     let report = inspect(draft, now);
     if !report.ok() {
         return Err(report);
     }
-    if previous.is_none() && existing_count >= REMINDER_CAP {
+    if previous.is_none() && existing_count >= cap {
         let mut report = report;
         report.errors.push(err(
             "form",
-            format!("提醒数量已达上限 {REMINDER_CAP}，请先删除不用的条目"),
+            format!("提醒数量已达上限 {cap}，请先删除不用的条目"),
         ));
         return Err(report);
     }

@@ -11,11 +11,12 @@ use chrono::{DateTime, Datelike, Local, Offset};
 use reminder_core::update::{is_newer, Manifest};
 use reminder_core::validate::{arm_snooze, clear_skip, skip_next_occurrence};
 use reminder_core::{
-    check_sound_file, clamp_backup_interval_minutes, clamp_snooze_minutes, clamp_trash_keep_days,
-    default_main, default_new, format_point, in_quiet_hours, inspect, load_settings,
-    millis_to_local, parse_hotkey, save_settings, settings_path, tag_rgb, valid_hhmm, DndMode,
-    Draft, Hotkey, Kind, PopupScreen, Priority, Reminder, Report, Schedule, SortMode, Status,
-    Store, ThemeMode, DEFAULT_SNOOZE_MINUTES, DEFAULT_TRASH_KEEP_DAYS,
+    check_sound_file, clamp_backup_interval_minutes, clamp_reminder_cap, clamp_snooze_minutes,
+    clamp_trash_keep_days, default_main, default_new, format_point, in_quiet_hours, inspect,
+    load_settings, millis_to_local, parse_hotkey, save_settings, settings_path, tag_rgb,
+    valid_hhmm, DndMode, Draft, Hotkey, Kind, PopupScreen, Priority, Reminder, Report, Schedule,
+    SortMode, Status, Store, ThemeMode, DEFAULT_REMINDER_CAP, DEFAULT_SNOOZE_MINUTES,
+    DEFAULT_TRASH_KEEP_DAYS,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
 
@@ -216,6 +217,8 @@ struct Session {
     popup_screen_anchor: Cell<Option<(i32, i32)>>,
     /// 定时备份节拍：间隔跟着 settings.json 走，调度线程每个 tick 查一次。
     backup_clock: Arc<BackupClock>,
+    /// 提醒数量上限（settings.json 的 reminder_cap）。
+    reminder_cap: Cell<u32>,
 }
 
 /// 拿实例锁。after_update 时旧进程还在退出，锁可能要过一会儿才释放，先重试几轮。
@@ -384,6 +387,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         popup_screen: Cell::new(settings.popup_screen),
         popup_screen_anchor: Cell::new(settings.popup_screen_anchor),
         backup_clock: Arc::new(BackupClock::default()),
+        reminder_cap: Cell::new(clamp_reminder_cap(settings.reminder_cap)),
     });
 
     // 只读模式：数据损坏或版本比程序新。能看、能导出，但保存会被拒绝。
@@ -445,6 +449,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
             settings.backup_interval_minutes,
         ));
     ui.set_backup_interval(clamp_backup_interval_minutes(settings.backup_interval_minutes) as i32);
+    ui.set_reminder_cap(clamp_reminder_cap(settings.reminder_cap) as i32);
     session.update_backup_dir_hint();
 
     // 主文件坏过、这次是拿备份恢复回来的，要明确告诉用户，别让「数据变少了」变成玄学。
@@ -930,6 +935,10 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
         let session = session.clone();
         move |minutes| session.set_backup_interval(minutes)
     });
+    ui.on_reminder_cap_changed({
+        let session = session.clone();
+        move |cap| session.set_reminder_cap(cap)
+    });
     ui.on_backup_dir_pick({
         let session = session.clone();
         move || session.open_backup_dir_browser()
@@ -1399,7 +1408,8 @@ impl Session {
             .and_then(|id| store.reminders.iter().find(|item| &item.id == id).cloned());
         // 新建上限只数正常列表；回收站里的条目不占额度。
         let count = store.active_count();
-        let reminder = match build_reminder_mapped(&draft, previous.as_ref(), now, count) {
+        let cap = self.reminder_cap.get() as usize;
+        let reminder = match build_reminder_mapped(&draft, previous.as_ref(), now, count, cap) {
             Ok(reminder) => reminder,
             Err(report) => {
                 show_report(&ui, &report);
@@ -1891,7 +1901,13 @@ impl Session {
         for previous in &targets {
             let mut draft = previous.to_draft();
             draft.enabled = enabled;
-            match build_reminder_mapped(&draft, Some(previous), now, 0) {
+            match build_reminder_mapped(
+                &draft,
+                Some(previous),
+                now,
+                0,
+                self.reminder_cap.get() as usize,
+            ) {
                 Ok(item) => updated.push(item),
                 Err(_) => failed += 1,
             }
@@ -2673,6 +2689,26 @@ impl Session {
     }
 
     /// 设置面板改定时备份间隔：夹到 0 / 60-1440 后落盘，并同步给调度线程。
+    /// 设置面板改提醒数量上限：夹到 100-50000 后落盘并回显。
+    fn set_reminder_cap(&self, cap: i32) {
+        let cap = clamp_reminder_cap(u32::try_from(cap.max(0)).unwrap_or(DEFAULT_REMINDER_CAP));
+        self.reminder_cap.set(cap);
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_reminder_cap(cap as i32);
+        }
+        let path = settings_path(&self.data_dir);
+        let mut settings = load_settings(&path);
+        settings.reminder_cap = cap;
+        if let Err(error) = save_settings(&path, &settings) {
+            self.log
+                .log("ERROR", &format!("提醒数量上限保存失败：{error}"));
+            self.toast("提醒数量上限未能保存");
+            return;
+        }
+        self.toast(&format!("提醒数量上限改为 {cap}"));
+        self.log.log("INFO", &format!("提醒数量上限改为 {cap}"));
+    }
+
     fn set_backup_interval(&self, minutes: i32) {
         let minutes = clamp_backup_interval_minutes(u32::try_from(minutes.max(0)).unwrap_or(0));
         self.backup_clock.set_interval(minutes);
@@ -4629,14 +4665,15 @@ impl Session {
         draft.kind = Kind::Delay;
         draft.minutes = minutes.to_string();
         let mut store = lock_store(&self.store);
-        if store.active_count() >= reminder_core::model::REMINDER_CAP {
+        let cap = self.reminder_cap.get() as usize;
+        if store.active_count() >= cap {
             drop(store);
             self.toast("提醒数量已达上限，这次稍后没有排上");
             return;
         }
         let now = Local::now();
         let count = store.reminders.len();
-        match build_reminder_mapped(&draft, None, now, count) {
+        match build_reminder_mapped(&draft, None, now, count, cap) {
             Ok(reminder) => {
                 if let Err(error) = store.upsert(reminder) {
                     drop(store);
@@ -4728,7 +4765,8 @@ impl Session {
         }
         // 快速创建同样只数正常列表。
         let count = store.active_count();
-        let reminder = match build_reminder_mapped(&draft, None, now, count) {
+        let cap = self.reminder_cap.get() as usize;
+        let reminder = match build_reminder_mapped(&draft, None, now, count, cap) {
             Ok(reminder) => reminder,
             Err(report) => {
                 drop(store);
@@ -4890,13 +4928,14 @@ impl Session {
         };
         let draft = self.read_draft();
         let now = Local::now();
-        let reminder = match build_reminder_mapped(&draft, None, now, 0) {
-            Ok(reminder) => reminder,
-            Err(_) => {
-                self.toast("表单还有错误，先修正后再预览");
-                return;
-            }
-        };
+        let reminder =
+            match build_reminder_mapped(&draft, None, now, 0, self.reminder_cap.get() as usize) {
+                Ok(reminder) => reminder,
+                Err(_) => {
+                    self.toast("表单还有错误，先修正后再预览");
+                    return;
+                }
+            };
         let texts = reminder_core::list_texts(&reminder, now);
         let when = match reminder.schedule {
             reminder_core::Schedule::Delay { .. } | reminder_core::Schedule::At { .. } => {
@@ -5104,8 +5143,9 @@ impl Session {
         let mut added = 0usize;
         {
             let mut store = lock_store(&self.store);
+            let cap = self.reminder_cap.get() as usize;
             for reminder in reminders {
-                if store.active_count() >= reminder_core::model::REMINDER_CAP {
+                if store.active_count() >= cap {
                     self.log.log("WARN", "命令行添加被拒：提醒数量已达上限");
                     self.toast("提醒数量已达上限，命令行添加失败");
                     break;
@@ -5291,8 +5331,9 @@ fn build_reminder_mapped(
     previous: Option<&Reminder>,
     now: chrono::DateTime<Local>,
     count: usize,
+    cap: usize,
 ) -> Result<Reminder, Report> {
-    reminder_core::build_reminder(draft, previous, now, count)
+    reminder_core::build_reminder_with_cap(draft, previous, now, count, cap)
 }
 
 const BACKUP_MENU_LIMIT: usize = 5;

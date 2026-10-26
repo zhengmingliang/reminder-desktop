@@ -65,6 +65,19 @@ pub fn clamp_backup_interval_minutes(minutes: u32) -> u32 {
     }
 }
 
+/// 提醒数量默认上限，与 model::REMINDER_CAP 一致；可在设置里改。
+pub const DEFAULT_REMINDER_CAP: u32 = 5_000;
+
+fn default_reminder_cap() -> u32 {
+    DEFAULT_REMINDER_CAP
+}
+
+/// 提醒数量上限夹到 100-50000：太小挡住正常使用，太大了列表与调度的
+/// 计算量没有在这个量级上验证过。
+pub fn clamp_reminder_cap(cap: u32) -> u32 {
+    cap.clamp(100, 50_000)
+}
+
 fn default_hotkey_enabled() -> bool {
     true
 }
@@ -368,6 +381,9 @@ pub struct Settings {
     /// 备份目录；空表示用数据目录。崩溃回退用的 `.bak` 始终留在数据文件旁边。
     #[serde(default)]
     pub backup_dir: String,
+    /// 提醒数量上限：新建到上限后会被拒绝；100-50000。
+    #[serde(default = "default_reminder_cap")]
+    pub reminder_cap: u32,
 }
 
 impl Default for Settings {
@@ -391,6 +407,7 @@ impl Default for Settings {
             popup_screen_anchor: None,
             backup_interval_minutes: DEFAULT_BACKUP_INTERVAL_MINUTES,
             backup_dir: String::new(),
+            reminder_cap: DEFAULT_REMINDER_CAP,
         }
     }
 }
@@ -483,7 +500,19 @@ mod tests {
             loaded.backup_dir, "",
             "老设置里没有备份目录，应默认用数据目录"
         );
+        assert_eq!(
+            loaded.reminder_cap, DEFAULT_REMINDER_CAP,
+            "老设置里没有数量上限，应默认 5000"
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 提醒数量上限夹到 100-50000。
+    #[test]
+    fn reminder_cap_clamps_to_usable_range() {
+        assert_eq!(clamp_reminder_cap(50), 100);
+        assert_eq!(clamp_reminder_cap(5_000), 5_000);
+        assert_eq!(clamp_reminder_cap(500_000), 50_000);
     }
 
     /// 定时备份间隔只认 0（关）与 60-1440 分钟，其余值收进范围。
@@ -522,6 +551,7 @@ mod tests {
                 popup_screen_anchor: Some((1920, 0)),
                 backup_interval_minutes: 1440,
                 backup_dir: "/srv/reminder-backups".into(),
+                reminder_cap: 20_000,
             },
         )
         .unwrap();
@@ -548,6 +578,7 @@ mod tests {
             "定时备份间隔要如实存回来"
         );
         assert_eq!(loaded.backup_dir, "/srv/reminder-backups");
+        assert_eq!(loaded.reminder_cap, 20_000, "数量上限要如实存回来");
         assert_eq!(
             clamp_snooze_minutes(0),
             SNOOZE_MINUTES_MIN,

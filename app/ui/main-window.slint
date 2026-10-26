@@ -863,6 +863,8 @@ export component MainWindow inherits Window {
     in-out property <string> tray-status: "";
     // 定时备份间隔（分钟）：0 关 / 60 / 360 / 1440；持久化在 settings.json。
     in-out property <int> backup-interval: 360;
+    // 提醒数量上限（settings.json 的 reminder_cap），100-50000。
+    in-out property <int> reminder-cap: 5000;
     // 设置面板里备份目录的当前值说明。
     in-out property <string> backup-dir-hint: "";
 
@@ -888,6 +890,7 @@ export component MainWindow inherits Window {
     callback skip-next();
     callback backup();
     callback backup-interval-changed(int);
+    callback reminder-cap-changed(int);
     callback backup-dir-pick();
     callback backup-dir-reset();
     callback preview-popup();
@@ -3737,6 +3740,29 @@ export component MainWindow inherits Window {
                                 }
                             }
                             Text { text: "已删除的提醒在回收站保留 1-365 天后自动彻底清除"; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: "提醒数量上限";
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                cap-field := Field {
+                                    width: 72px;
+                                    field-height: 30px;
+                                    font-size: 13px;
+                                    mono: true;
+                                    mono-family: root.mono-font;
+                                    text: "\{root.reminder-cap}";
+                                    placeholder: "5000";
+                                    edited(t) => { root.reminder-cap-changed(t.to-float()); }
+                                }
+                            }
+                            Text { text: "新建到上限后会被拒绝（100-50000），回收站里的不占额度；改小不影响已有提醒"; font-size: 12px; color: Theme.text3; wrap: word-wrap; }
                             Rectangle { height: 1px; background: Theme.line; }
 
                             HorizontalLayout {

@@ -32,9 +32,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn add_direct(data_dir: &Path, draft: &Draft) -> Result<(), String> {
+    // 上限与界面共用 settings.json 的 reminder_cap；回收站里的条目不占额度。
+    let settings = reminder_core::load_settings(&reminder_core::settings_path(data_dir));
+    let cap =
+        usize::try_from(reminder_core::clamp_reminder_cap(settings.reminder_cap)).unwrap_or(5000);
     let mut store = Store::open(data_dir.join("reminders.json"));
-    let reminder =
-        build_reminder(draft, None, Local::now(), store.reminders.len()).map_err(report_message)?;
+    let reminder = reminder_core::build_reminder_with_cap(
+        draft,
+        None,
+        Local::now(),
+        store.active_count(),
+        cap,
+    )
+    .map_err(report_message)?;
     store.upsert(reminder.clone())?;
     println!("已添加提醒：{}（{}）", reminder.title, summarize(&reminder));
     Ok(())

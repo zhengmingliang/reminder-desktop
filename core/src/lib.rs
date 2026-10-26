@@ -38,15 +38,16 @@ pub use schedule::{
     SnoozeSuggestion, TimelineEntry, WORK_END_HOUR, WORK_START_HOUR,
 };
 pub use settings::{
-    clamp_backup_interval_minutes, clamp_snooze_minutes, clamp_trash_keep_days, in_quiet_hours,
-    load_settings, pick_monitor, save_settings, settings_path, valid_hhmm, DndMode, MonitorBox,
-    PopupScreen, Settings, SortMode, ThemeMode, DEFAULT_SNOOZE_MINUTES, DEFAULT_TRASH_KEEP_DAYS,
+    clamp_backup_interval_minutes, clamp_reminder_cap, clamp_snooze_minutes, clamp_trash_keep_days,
+    in_quiet_hours, load_settings, pick_monitor, save_settings, settings_path, valid_hhmm, DndMode,
+    MonitorBox, PopupScreen, Settings, SortMode, ThemeMode, DEFAULT_REMINDER_CAP,
+    DEFAULT_SNOOZE_MINUTES, DEFAULT_TRASH_KEEP_DAYS,
 };
 pub use store::{default_data_dir, Store};
 pub use transfer::{from_json, to_ics, to_json};
 pub use validate::{
-    build_reminder, inspect, next_cron_times, parse_max_snooze, FieldError, Report, MAX_SNOOZE_MAX,
-    SNOOZE_MAX, SNOOZE_MIN,
+    build_reminder, build_reminder_with_cap, inspect, next_cron_times, parse_max_snooze,
+    FieldError, Report, MAX_SNOOZE_MAX, SNOOZE_MAX, SNOOZE_MIN,
 };
 
 /// 程序版本号。界面「当前版本」与更新比较统一取它，不再各处读 `env!("CARGO_PKG_VERSION")`。
