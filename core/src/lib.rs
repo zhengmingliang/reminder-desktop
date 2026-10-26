@@ -32,7 +32,7 @@ pub use model::{
     ACTION_MAX, COMMAND_MAX, TAG_COLORS, TAG_MAX, WORKDIR_MAX,
 };
 pub use schedule::{
-    center_on_monitor, due_reminders, early_reminders, format_point, list_texts,
+    center_on_monitor, due_reminders, early_reminders, format_point, is_todo, list_texts,
     next_occurrence_ms, next_wake, recent_records, skipped_reminders, suggest_next_point,
     time_bucket, today_timeline, DueHit, EarlyHit, ListText, RecordEntry, SkippedHit,
     SnoozeSuggestion, TimelineEntry, WORK_END_HOUR, WORK_START_HOUR,

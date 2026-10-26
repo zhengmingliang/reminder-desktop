@@ -21,6 +21,8 @@ fn row(id: &str, title: &str) -> ReminderRow {
         badge_kind: "pending".into(),
         selected: false,
         checked: false,
+        todo: false,
+        todo_done: false,
         sound_on: true,
         is_last_in_group: false,
         deleted_at_text: String::new().into(),

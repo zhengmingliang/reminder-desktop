@@ -228,6 +228,28 @@ pub fn move_selection(len: usize, current: Option<usize>, delta: i32) -> Option<
 pub fn format_row(index: usize, reminder: &Reminder, now: DateTime<Local>) -> String {
     let when = match next_occurrence_ms(reminder) {
         Some(ms) => format_point(millis_to_local(ms), now, false),
+        None if matches!(reminder.schedule, Schedule::Someday { .. }) => {
+            if reminder.acknowledged_at_ms.is_some() {
+                "已完成".to_string()
+            } else {
+                match &reminder.schedule {
+                    Schedule::Someday { due_at_ms, .. } => match due_at_ms {
+                        Some(ms) => {
+                            let days =
+                                (millis_to_local(*ms).date_naive() - now.date_naive()).num_days();
+                            match days {
+                                ..=0 if days < 0 => format!("逾期 {} 天", -days),
+                                0 => "今天到期".to_string(),
+                                1 => "明天到期".to_string(),
+                                _ => format!("{} 截止", millis_to_local(*ms).format("%m-%d")),
+                            }
+                        }
+                        None => "随时".to_string(),
+                    },
+                    _ => "待办".to_string(),
+                }
+            }
+        }
         None => match reminder.status {
             Status::Fired => {
                 if reminder.acknowledged_at_ms.is_some() {
@@ -243,6 +265,7 @@ pub fn format_row(index: usize, reminder: &Reminder, now: DateTime<Local>) -> St
         Schedule::Delay { .. } => "延迟",
         Schedule::At { .. } => "指定",
         Schedule::Cron { .. } => "循环",
+        Schedule::Someday { .. } => "待办",
     };
     // 按列拼，缺的列留空，保证 id 那一列纵向对得齐。
     let priority = if reminder.priority == crate::model::Priority::Normal {
@@ -287,6 +310,18 @@ pub fn format_detail(reminder: &Reminder, now: DateTime<Local>) -> String {
                 "指定时间 {}",
                 millis_to_local(*fire_at_ms).format("%Y-%m-%d %H:%M")
             )
+        }
+        Schedule::Someday {
+            start_at_ms,
+            due_at_ms,
+        } => {
+            let start = start_at_ms
+                .map(|ms| millis_to_local(ms).format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "随时".into());
+            let due = due_at_ms
+                .map(|ms| millis_to_local(ms).format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "不限".into());
+            format!("待办（{start} 开始，{due} 截止）")
         }
         Schedule::Cron {
             expression,

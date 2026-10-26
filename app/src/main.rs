@@ -65,6 +65,7 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         Entry::Add => cli::run(&args[1..]),
+        Entry::Todo => cli::run_todo(&args[1..]),
         Entry::Command => cmd::run(&args),
         Entry::Unknown(token) => Err(format!("未知子命令：{token}\n\n{USAGE}")),
         Entry::Mcp => mcp::serve(&args),
@@ -83,6 +84,7 @@ fn run() -> Result<(), String> {
 enum Entry {
     Check,
     Add,
+    Todo,
     Command,
     Unknown(String),
     Mcp,
@@ -93,6 +95,9 @@ enum Entry {
 fn entry(args: &[String]) -> Entry {
     if args.iter().any(|arg| arg == "--check") {
         return Entry::Check;
+    }
+    if args.first().map(String::as_str) == Some("todo") {
+        return Entry::Todo;
     }
     if cli::is_add(args) {
         return Entry::Add;

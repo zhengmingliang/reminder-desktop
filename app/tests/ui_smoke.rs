@@ -46,6 +46,8 @@ fn reminder_row_carries_priority_and_tag() {
         badge_kind: "recurring".into(),
         selected: false,
         checked: false,
+        todo: false,
+        todo_done: false,
         sound_on: true,
         is_last_in_group: true,
         deleted_at_text: String::new().into(),

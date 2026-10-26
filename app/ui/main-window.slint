@@ -17,6 +17,9 @@ export struct ReminderRow {
     badge-kind: string,
     selected: bool,
     checked: bool,
+    // 待办行：首列是勾选框而不是状态图标；勾掉的整行压暗。
+    todo: bool,
+    todo-done: bool,
     sound-on: bool,
     is-last-in-group: bool,
     deleted-at-text: string,
@@ -192,6 +195,9 @@ component ReminderItem inherits Rectangle {
     callback multi-picked(string, bool, bool);
     callback trash-restore(string);
     callback trash-purge(string);
+    // 待办：勾选/取消勾选；转为提醒（补个时间就开始弹窗）。
+    callback todo-toggled(string);
+    callback convert-todo(string);
 
     property <string> kind: root.item.badge-kind;
     property <bool> row-select: root.select-mode || root.trash-mode;
@@ -283,7 +289,28 @@ component ReminderItem inherits Rectangle {
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
             }
-            if !root.row-select : NamedIcon {
+            if !root.row-select && root.item.todo : Rectangle {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border-width: 1px;
+                border-color: root.item.todo-done
+                    ? Theme.pri
+                    : (todo-area.has-hover ? Theme.pri-text : Theme.line2);
+                background: root.item.todo-done ? Theme.pri : Theme.surface;
+                horizontal-stretch: 0;
+                if root.item.todo-done : NamedIcon {
+                    icon-name: "check-on-pri";
+                    s: 12px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                }
+                todo-area := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.todo-toggled(root.item.id); }
+                }
+            }
+            if !root.row-select && !root.item.todo : NamedIcon {
                 icon-name: root.icon-name;
                 s: 16px;
                 x: (parent.width - self.width) / 2;
@@ -298,8 +325,14 @@ component ReminderItem inherits Rectangle {
             Text {
                 text: root.item.title;
                 font-size: 14px;
-                font-weight: root.paused ? 500 : 600;
-                color: root.fired || root.done ? Theme.text2 : root.paused ? Theme.text3 : Theme.text;
+                font-weight: root.paused || root.item.todo-done ? 500 : 600;
+                color: root.item.todo-done
+                    ? Theme.text3
+                    : root.fired || root.done
+                        ? Theme.text2
+                        : root.paused
+                            ? Theme.text3
+                            : Theme.text;
                 overflow: elide;
             }
             Text {
@@ -332,6 +365,18 @@ component ReminderItem inherits Rectangle {
             }
         }
 
+        // 待办的行内操作：转为提醒（补个时间就开始弹窗），只在悬停时出现。
+        if !root.trash-mode && root.item.todo && !root.item.todo-done : Rectangle {
+            width: convert-btn.preferred-width;
+            height: 100%;
+            horizontal-stretch: 0;
+            visible: row-area.has-hover;
+            convert-btn := MiniTextBtn {
+                y: (parent.height - self.height) / 2;
+                label: "转为提醒";
+                clicked => { root.convert-todo(root.item.id); }
+            }
+        }
         if root.trash-mode : HorizontalLayout {
             alignment: center;
             spacing: 4px;
@@ -371,6 +416,7 @@ component ReminderItem inherits Rectangle {
     }
 }
 
+// 行内回调在实例化处接到 MainWindow 的对应回调上。
 // 分组标题：12px 600，右侧计数，点击即按该组筛选。
 component GroupHeader inherits Rectangle {
     in property <string> label;
@@ -867,6 +913,13 @@ export component MainWindow inherits Window {
     in-out property <int> reminder-cap: 5000;
     // 撤销横幅：最近一批移入回收站的条数；0 表示没有可撤销的批次。
     in-out property <int> undo-count: 0;
+    // 待办：表单里的开始/截止日期与校验错误；概览卡上的两个计数。
+    in-out property <string> form-start-date: "";
+    in-out property <string> form-due-date: "";
+    in-out property <string> start-date-error: "";
+    in-out property <string> due-date-error: "";
+    in-out property <string> todo-open-count: "0";
+    in-out property <string> todo-done-count: "0";
     // 设置面板里备份目录的当前值说明。
     in-out property <string> backup-dir-hint: "";
 
@@ -894,6 +947,12 @@ export component MainWindow inherits Window {
     callback backup-interval-changed(int);
     callback reminder-cap-changed(int);
     callback undo-trash();
+    // 待办：勾选 / 转为提醒 / 概览「去处理」。
+    callback todo-toggle(string);
+    callback convert-todo(string);
+    callback show-todos();
+    // 快速添加框按回车：带时间档的建提醒，纯文字建待办。
+    callback quick-add-accepted(string);
     callback backup-dir-pick();
     callback backup-dir-reset();
     callback preview-popup();
@@ -962,7 +1021,7 @@ export component MainWindow inherits Window {
     callback import-json();
 
     // 界面本地状态
-    property <string> quick-text: "";
+    in-out property <string> quick-text: "";
     property <int> at-preset-index: -1;
     property <bool> adv-open: false;
     property <bool> custom-cron: false;
@@ -1297,6 +1356,7 @@ export component MainWindow inherits Window {
                                             placeholder: "想提醒自己什么？";
                                             text <=> root.quick-text;
                                             edited(t) => { }
+                                            accepted(t) => { root.quick-add-accepted(t); }
                                         }
 
                                         VerticalLayout {
@@ -1688,6 +1748,11 @@ export component MainWindow inherits Window {
                                             trash-mode: root.trash-mode;
                                             list-focused: root.list-focused;
                                             item: row;
+                                            todo-toggled(id) => { root.todo-toggle(id); }
+                                            convert-todo(id) => {
+                                                list-scope.focus();
+                                                root.convert-todo(id);
+                                            }
                                             // 点过列表就把键盘焦点交回列表：
                                             // 行上的 TouchArea 会吃掉点击，Slint 不会顺带挪焦点，
                                             // 不显式要一次的话，接下来按 ↑↓ 一点反应都没有。
@@ -2178,6 +2243,45 @@ export component MainWindow inherits Window {
                                                 label: "低";
                                                 count: root.priority-low-count;
                                                 dot: Theme.text3;
+                                            }
+                                        }
+                                    }
+
+                                    // 待办卡：没做完的事单独给一格，「去处理」把侧栏筛到待办组。
+                                    Card {
+                                        horizontal-stretch: 1;
+                                        VerticalLayout {
+                                            padding-left: 14px;
+                                            padding-right: 14px;
+                                            padding-top: 10px;
+                                            padding-bottom: 10px;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "待办";
+                                                font-size: 12px;
+                                                color: Theme.text3;
+                                            }
+                                            PriorityLine {
+                                                label: "未完成";
+                                                count: root.todo-open-count;
+                                                dot: Theme.pri;
+                                            }
+                                            PriorityLine {
+                                                label: "今日完成";
+                                                count: root.todo-done-count;
+                                                dot: Theme.ok;
+                                            }
+                                            HorizontalLayout {
+                                                spacing: 6px;
+                                                Rectangle { horizontal-stretch: 1; }
+                                                if root.todo-open-count != "0" : Chip {
+                                                    pill: true;
+                                                    chip-height: 22px;
+                                                    pad-x: 8px;
+                                                    font-size: 11px;
+                                                    label: "去处理";
+                                                    clicked => { root.show-todos(); }
+                                                }
                                             }
                                         }
                                     }
@@ -2697,6 +2801,12 @@ export component MainWindow inherits Window {
                                                         label: "重复";
                                                         active: root.kind == "cron";
                                                         clicked => { root.kind = "cron"; root.kind-changed("cron"); }
+                                                    }
+                                                    SegBtn {
+                                                        horizontal-stretch: 1;
+                                                        label: "待办";
+                                                        active: root.kind == "someday";
+                                                        clicked => { root.kind = "someday"; root.kind-changed("someday"); }
                                                     }
                                                 }
                                             }
@@ -3231,11 +3341,119 @@ export component MainWindow inherits Window {
                                                     }
                                                 }
                                             }
+
+                                            // 待办：开始与截止都可选，不弹窗不响铃
+                                            if root.kind == "someday" : VerticalLayout {
+                                                spacing: 12px;
+                                                VerticalLayout {
+                                                    spacing: 6px;
+                                                    HorizontalLayout {
+                                                        spacing: 4px;
+                                                        Text {
+                                                            text: "开始";
+                                                            font-size: 13px;
+                                                            font-weight: 500;
+                                                            color: Theme.text2;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Text {
+                                                            text: "（可选）";
+                                                            font-size: 13px;
+                                                            color: Theme.text3;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                    }
+                                                    Field {
+                                                        width: 100%;
+                                                        mono: true;
+                                                        mono-family: root.mono-font;
+                                                        font-size: 13px;
+                                                        invalid: root.start-date-error != "";
+                                                        placeholder: "YYYY-MM-DD，留空表示随时可以动手";
+                                                        text <=> root.form-start-date;
+                                                        edited(t) => {
+                                                            root.dirty = true;
+                                                            root.draft-edited();
+                                                        }
+                                                    }
+                                                    if root.start-date-error != "" : ErrorText {
+                                                        text: root.start-date-error;
+                                                    }
+                                                }
+                                                VerticalLayout {
+                                                    spacing: 6px;
+                                                    HorizontalLayout {
+                                                        spacing: 4px;
+                                                        Text {
+                                                            text: "截止";
+                                                            font-size: 13px;
+                                                            font-weight: 500;
+                                                            color: Theme.text2;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Text {
+                                                            text: "（可选，过了这天会标成已逾期）";
+                                                            font-size: 13px;
+                                                            color: Theme.text3;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                    }
+                                                    Field {
+                                                        width: 100%;
+                                                        mono: true;
+                                                        mono-family: root.mono-font;
+                                                        font-size: 13px;
+                                                        invalid: root.due-date-error != "";
+                                                        placeholder: "YYYY-MM-DD，留空表示没有期限";
+                                                        text <=> root.form-due-date;
+                                                        edited(t) => {
+                                                            root.dirty = true;
+                                                            root.draft-edited();
+                                                        }
+                                                    }
+                                                    if root.due-date-error != "" : ErrorText {
+                                                        text: root.due-date-error;
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    border-radius: 6px;
+                                                    background: Theme.sub;
+                                                    HorizontalLayout {
+                                                        padding-left: 12px;
+                                                        padding-right: 12px;
+                                                        padding-top: 10px;
+                                                        padding-bottom: 10px;
+                                                        spacing: 8px;
+                                                        NamedIcon {
+                                                            icon-name: "check-on-pri";
+                                                            s: 14px;
+                                                            horizontal-stretch: 0;
+                                                        }
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            text: "待办不弹窗、不响铃，只躺在列表里等你勾选。想让它开口说话，点右边设个时间。";
+                                                            font-size: 12px;
+                                                            color: Theme.text2;
+                                                            wrap: word-wrap;
+                                                        }
+                                                        Chip {
+                                                            pill: true;
+                                                            chip-height: 24px;
+                                                            pad-x: 8px;
+                                                            font-size: 11px;
+                                                            label: "设个时间";
+                                                            clicked => { root.kind = "delay"; root.kind-changed("delay"); }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
 
-                                    // 弹窗与铃声
-                                    Card {
+                                    // 弹窗与铃声（待办没有弹窗可配，整块隐藏）
+                                    if root.kind != "someday" : Card {
                                         VerticalLayout {
                                             spacing: 0px;
 

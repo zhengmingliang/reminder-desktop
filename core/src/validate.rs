@@ -122,6 +122,28 @@ pub fn inspect(draft: &Draft, now: DateTime<Local>) -> Report {
                 errors.push(err("cron_max", message));
             }
         }
+        Kind::Someday => {
+            let start = match parse_todo_date(&draft.start_date) {
+                Ok(date) => date,
+                Err(message) => {
+                    errors.push(err("start_date", message));
+                    None
+                }
+            };
+            let due = match parse_todo_date(&draft.due_date) {
+                Ok(date) => date,
+                Err(message) => {
+                    errors.push(err("due_date", message));
+                    None
+                }
+            };
+            // 两个都填了才比先后；只填一个随便。
+            if let (Some(start), Some(due)) = (start, due) {
+                if due < start {
+                    errors.push(err("due_date", "截止日期不能早于开始日期"));
+                }
+            }
+        }
     }
 
     Report {
@@ -189,6 +211,14 @@ pub fn build_reminder_with_cap(
                 max_occurrences,
             }
         }
+        Kind::Someday => {
+            let start_at_ms = parse_todo_date(&draft.start_date).expect("inspect 已通过");
+            let due_at_ms = parse_todo_date(&draft.due_date).expect("inspect 已通过");
+            Schedule::Someday {
+                start_at_ms,
+                due_at_ms,
+            }
+        }
     };
     let enabled = draft.enabled;
     let status = match (&schedule, enabled) {
@@ -210,6 +240,13 @@ pub fn build_reminder_with_cap(
     // 跳过点只在计划没变时保留；计划改了，原来记的那个点对新计划没有意义。
     let skip_occurrence_ms = match previous {
         Some(item) if item.schedule == schedule => item.skip_occurrence_ms,
+        _ => None,
+    };
+    // 待办的勾选状态在计划（开始/截止）没变时保留：改个标题不该把它变回没做。
+    let acknowledged_at_ms = match previous {
+        Some(item) if schedule == item.schedule && item.acknowledged_at_ms.is_some() => {
+            item.acknowledged_at_ms
+        }
         _ => None,
     };
     Ok(Reminder {
@@ -241,8 +278,7 @@ pub fn build_reminder_with_cap(
         early_notice_sent_ms: None,
         occurrence_count,
         skip_occurrence_ms,
-        // 保存后提醒回到待触发/循环，上一轮的确认记录不再代表这一轮，清掉。
-        acknowledged_at_ms: None,
+        acknowledged_at_ms,
         tag: {
             let tag = draft.tag.trim();
             if tag.is_empty() {
@@ -324,6 +360,8 @@ pub fn set_enabled(
             reminder.last_occurrence_ms = Some(now_ms(now));
             reminder.skip_occurrence_ms = None;
         }
+        // 待办没有触发点可重算：启用照常，勾选状态不受启停影响。
+        Schedule::Someday { .. } => {}
     }
     reminder.enabled = true;
     reminder.updated_at_ms = now_ms(now);
@@ -537,6 +575,22 @@ fn canonicalize_time(text: &str) -> String {
 }
 
 /// Cron 的结束日期：空表示不结束；否则解析 YYYY-MM-DD，取当天 23:59:59 作为最后触发时刻。
+/// 待办的开始 / 截止日期：YYYY-MM-DD，空表示不填。
+/// 与 Cron 结束日期不同：允许过去的日期（开始日期落在过去=已经开始），取本地零点。
+pub fn parse_todo_date(text: &str) -> Result<Option<i64>, String> {
+    let raw = text.trim();
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    let date = NaiveDate::parse_from_str(&canonicalize_date(raw), "%Y-%m-%d")
+        .map_err(|_| "日期无效，请使用 YYYY-MM-DD，例如 2026-11-02".to_string())?;
+    let local = date
+        .and_hms_opt(0, 0, 0)
+        .and_then(|dt| dt.and_local_timezone(Local).single())
+        .ok_or_else(|| "日期在当前时区不存在，请换一天".to_string())?;
+    Ok(Some(local.timestamp_millis()))
+}
+
 pub fn parse_cron_end(text: &str, now: DateTime<Local>) -> Result<Option<i64>, String> {
     let raw = text.trim();
     if raw.is_empty() {
@@ -810,6 +864,96 @@ fn resolve_token(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 待办：开始/截止都可选；截止早于开始要报错；日期往返不丢。
+    #[test]
+    fn someday_todo_builds_with_optional_dates() {
+        let now = Local::now();
+        let mut draft = Draft::blank();
+        draft.title = "买猫粮".into();
+        draft.kind = Kind::Someday;
+        let todo = build_reminder(&draft, None, now, 0).expect("无日期待办应能构造");
+        match &todo.schedule {
+            Schedule::Someday {
+                start_at_ms,
+                due_at_ms,
+            } => {
+                assert_eq!(*start_at_ms, None);
+                assert_eq!(*due_at_ms, None);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(todo.enabled);
+        assert_eq!(todo.status, Status::Pending);
+
+        // 填一对日期；截止早于开始要被拦下。
+        draft.start_date = canonicalize_date(&now.format("%Y-%m-%d").to_string());
+        draft.due_date = canonicalize_date(
+            &(now + chrono::Duration::days(3))
+                .format("%Y-%m-%d")
+                .to_string(),
+        );
+        let dated = build_reminder(&draft, None, now, 0).expect("带日期待办应能构造");
+        let back = dated.to_draft();
+        assert_eq!(back.kind, Kind::Someday);
+        assert_eq!(back.start_date, draft.start_date, "开始日期往返不丢");
+        assert_eq!(back.due_date, draft.due_date, "截止日期往返不丢");
+
+        draft.due_date = draft.start_date.clone();
+        let same_day = build_reminder(&draft, None, now, 0);
+        assert!(same_day.is_ok(), "同一天开始并截止应该允许");
+
+        draft.due_date = canonicalize_date(
+            &(now - chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string(),
+        );
+        let report = build_reminder(&draft, None, now, 0).unwrap_err();
+        assert!(
+            report.errors.iter().any(|e| e.field == "due_date"),
+            "截止早于开始要报错"
+        );
+
+        draft.due_date = "2026/13/40".into();
+        let report = build_reminder(&draft, None, now, 0).unwrap_err();
+        assert!(report.errors.iter().any(|e| e.field == "due_date"));
+
+        // 开始日期在过去是合法的（已经开始）。
+        draft.start_date = canonicalize_date(
+            &(now - chrono::Duration::days(2))
+                .format("%Y-%m-%d")
+                .to_string(),
+        );
+        draft.due_date = String::new();
+        assert!(build_reminder(&draft, None, now, 0).is_ok());
+    }
+
+    /// 待办的勾选状态：改标题保留，改计划清掉。
+    #[test]
+    fn todo_acknowledgement_survives_title_edit_only() {
+        let now = Local::now();
+        let mut draft = Draft::blank();
+        draft.title = "买猫粮".into();
+        draft.kind = Kind::Someday;
+        let mut todo = build_reminder(&draft, None, now, 0).unwrap();
+        todo.acknowledged_at_ms = Some(12345);
+
+        draft.title = "买猫粮（改）".into();
+        let edited = build_reminder(&draft, Some(&todo), now, 0).unwrap();
+        assert_eq!(edited.acknowledged_at_ms, Some(12345), "只改标题应保留勾选");
+
+        draft.due_date = canonicalize_date(
+            &(now + chrono::Duration::days(1))
+                .format("%Y-%m-%d")
+                .to_string(),
+        );
+        let reopened = build_reminder(&draft, Some(&todo), now, 0).unwrap();
+        assert_eq!(
+            reopened.acknowledged_at_ms, None,
+            "改了截止日期等于重新开始，勾选清掉"
+        );
+    }
+
     use chrono::{Datelike, TimeZone};
 
     fn now() -> DateTime<Local> {

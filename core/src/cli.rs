@@ -13,6 +13,46 @@ use crate::model::{Draft, Kind, Reminder};
 ///
 /// 支持 `--in 5m|1h|2d|45`、`--at HH:MM`、`--cron "表达式"` 指定触发方式（三选一），
 /// `--body 正文` 填正文，`--early 5m` 设提前提醒分钟数，其余非选项词按顺序拼成标题。
+/// `reminder todo 买牛奶 --due 2026-11-02` 的参数：标题 + 可选的开始/截止日期。
+pub fn parse_todo(args: &[String]) -> Result<Draft, String> {
+    let mut draft = Draft::blank();
+    let mut title_parts: Vec<String> = Vec::new();
+    let mut start: Option<String> = None;
+    let mut due: Option<String> = None;
+    let mut body: Option<String> = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "--start" => start = Some(take_value(args, &mut index, "--start")?),
+            "--due" => due = Some(take_value(args, &mut index, "--due")?),
+            "--body" => body = Some(take_value(args, &mut index, "--body")?),
+            other if other.starts_with("--") => return Err(format!("未知选项：{other}")),
+            other => title_parts.push(other.to_string()),
+        }
+        index += 1;
+    }
+
+    let title = title_parts.join(" ");
+    if title.trim().is_empty() {
+        return Err("请给出待办标题，例如：reminder todo 买牛奶".into());
+    }
+    draft.title = title;
+    draft.kind = Kind::Someday;
+    // 待办没有弹窗与铃声。
+    draft.sound_enabled = false;
+    if let Some(text) = body {
+        draft.body = text;
+    }
+    if let Some(text) = start {
+        draft.start_date = text;
+    }
+    if let Some(text) = due {
+        draft.due_date = text;
+    }
+    Ok(draft)
+}
+
 pub fn parse_add(args: &[String], now: DateTime<Local>) -> Result<Draft, String> {
     let mut draft = Draft::blank();
     let mut title_parts: Vec<String> = Vec::new();

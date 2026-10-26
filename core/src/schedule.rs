@@ -166,6 +166,8 @@ pub fn next_occurrence_ms(reminder: &Reminder) -> Option<i64> {
             }
             Some(next)
         }
+        // 待办没有触发点：调度完全跳过，勾选状态与调度无关。
+        Schedule::Someday { .. } => None,
         _ => None,
     }
 }
@@ -298,6 +300,8 @@ fn due_one(reminder: &Reminder, now: DateTime<Local>) -> Option<DueHit> {
                 snooze: false,
             })
         }
+        // 待办永远不到期：它躺在列表里等勾选，不弹窗。
+        Schedule::Someday { .. } => None,
     }
 }
 
@@ -391,6 +395,8 @@ pub fn next_wake(reminders: &[Reminder], now: DateTime<Local>) -> Option<DateTim
             Schedule::Cron { .. } if reminder.status != Status::Fired => {
                 next_occurrence_ms(reminder).map(millis_to_local)
             }
+            // 待办不参与调度：全列表都是待办时调度线程按 5 秒节奏空转等待即可。
+            Schedule::Someday { .. } => None,
             _ => None,
         };
         if let Some(time) = candidate {
@@ -419,8 +425,53 @@ pub fn next_wake(reminders: &[Reminder], now: DateTime<Local>) -> Option<DateTim
     best
 }
 
+/// 待办那一行的小字：截止优先，其次开始，什么都没有就是「无时间」。
+/// 已逾期最要紧，单独点出来。
+fn todo_meta(reminder: &Reminder, now: DateTime<Local>) -> String {
+    let Schedule::Someday {
+        start_at_ms,
+        due_at_ms,
+    } = &reminder.schedule
+    else {
+        return String::new();
+    };
+    let today = now.date_naive();
+    if let Some(due_ms) = due_at_ms {
+        let due = millis_to_local(*due_ms).date_naive();
+        let days = (due - today).num_days();
+        return match days {
+            ..=0 if days < 0 => format!("已逾期 {} 天", -days),
+            0 => "今天到期".to_string(),
+            1 => "明天到期".to_string(),
+            _ => format!("{} 到期", due.format("%m-%d")),
+        };
+    }
+    if let Some(start_ms) = start_at_ms {
+        let start = millis_to_local(*start_ms).date_naive();
+        let days = (start - today).num_days();
+        return match days {
+            ..=0 => "已开始".to_string(),
+            1 => "明天开始".to_string(),
+            _ => format!("{} 开始", start.format("%m-%d")),
+        };
+    }
+    "无时间".to_string()
+}
+
+/// 这条是不是待办（不定时间、等勾选的那种）。
+pub fn is_todo(reminder: &Reminder) -> bool {
+    matches!(reminder.schedule, Schedule::Someday { .. })
+}
+
 pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
-    let (badge, badge_kind) = if reminder.snooze_until_ms.is_some() && reminder.enabled {
+    let todo = is_todo(reminder);
+    let (badge, badge_kind) = if todo {
+        if reminder.acknowledged_at_ms.is_some() {
+            ("已完成", "todo-done")
+        } else {
+            ("待办", "todo")
+        }
+    } else if reminder.snooze_until_ms.is_some() && reminder.enabled {
         ("稍后", "snooze")
     } else if reminder.status == Status::Fired {
         // 点过「知道了」的是已完成，直接关掉弹窗的只算已触发。
@@ -453,9 +504,15 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
             };
             format!("Cron · {shown}")
         }
+        Schedule::Someday { .. } => "待办".to_string(),
     };
 
-    let when_text = if let Some(until) = reminder.snooze_until_ms.filter(|_| reminder.enabled) {
+    let when_text = if todo {
+        match reminder.acknowledged_at_ms {
+            Some(ms) => format!("完成于 {}", format_point(millis_to_local(ms), now, false)),
+            None => todo_meta(reminder, now),
+        }
+    } else if let Some(until) = reminder.snooze_until_ms.filter(|_| reminder.enabled) {
         format!("稍后 · {}", format_point(millis_to_local(until), now, true))
     } else if reminder.status == Status::Fired {
         match reminder.last_fired_at_ms {
@@ -472,6 +529,7 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
                 )
             }
             Schedule::Cron { .. } => "暂停 · 启用后从下一周期继续".to_string(),
+            Schedule::Someday { .. } => "已暂停".to_string(),
         }
     } else {
         match next_fire_display(reminder, now) {
@@ -492,7 +550,7 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
             Schedule::Delay { fire_at_ms, .. } | Schedule::At { fire_at_ms } => {
                 format_point(millis_to_local(*fire_at_ms), now, false)
             }
-            Schedule::Cron { .. } => String::new(),
+            Schedule::Cron { .. } | Schedule::Someday { .. } => String::new(),
         });
     // 相对时间：仅对已启用且确有下一次触发的提醒给出（概览「下一次提醒」大字）。
     let distance_text = if reminder.enabled && reminder.status != Status::Fired {
@@ -504,6 +562,7 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
                     Some(millis_to_local(*fire_at_ms))
                 }
                 Schedule::Cron { .. } => next_occurrence_ms(reminder).map(millis_to_local),
+                Schedule::Someday { .. } => None,
             }
         };
         next_at
@@ -543,6 +602,7 @@ fn next_fire_display(reminder: &Reminder, now: DateTime<Local>) -> Option<String
             let next = next_occurrence_ms(reminder)?;
             Some(format_point(millis_to_local(next), now, false))
         }
+        Schedule::Someday { .. } => None,
     }
 }
 
@@ -782,6 +842,8 @@ pub fn today_timeline(reminders: &[Reminder], now: DateTime<Local>) -> Vec<Timel
                 };
                 push(*fire_at_ms, kind, status);
             }
+            // 待办没有触发点，不进「今天时间线」。
+            Schedule::Someday { .. } => {}
             Schedule::Cron { expression, .. } => {
                 if !cron_cache.contains_key(expression.as_str()) {
                     match parse_cron(expression) {
@@ -877,6 +939,14 @@ pub struct RecordEntry {
 /// 列表「按时间」排列时的分组：待触发的按下次触发时间分今天 / 明天 / 本周（2-7 天）/ 更远，
 /// 已停用、已触发未确认、已完成的各归一组。分组标识和「按状态」那套共用。
 pub fn time_bucket(reminder: &Reminder, now: DateTime<Local>) -> &'static str {
+    // 待办不按时间分档：勾掉之前一直在「待办」组里，勾掉进「待办 · 已完成」。
+    if matches!(reminder.schedule, Schedule::Someday { .. }) {
+        return if reminder.acknowledged_at_ms.is_some() {
+            "todo-done"
+        } else {
+            "todo"
+        };
+    }
     if !reminder.enabled {
         return "paused";
     }
@@ -946,6 +1016,75 @@ mod tests {
             .with_ymd_and_hms(y, m, d, h, mi, s)
             .single()
             .expect("valid")
+    }
+
+    /// 调度对待办完全免疫：不唤醒、不到期、不提前。
+    #[test]
+    fn scheduler_ignores_todos() {
+        let now = fixed(2026, 10, 27, 12, 0, 0);
+        let todo = sample(
+            Schedule::Someday {
+                start_at_ms: None,
+                due_at_ms: None,
+            },
+            true,
+            Status::Pending,
+        );
+        assert_eq!(next_wake(std::slice::from_ref(&todo), now), None);
+        assert!(due_reminders(std::slice::from_ref(&todo), now).is_empty());
+        assert!(early_reminders(std::slice::from_ref(&todo), now).is_empty());
+        assert_eq!(next_occurrence_ms(&todo), None);
+        assert_eq!(time_bucket(&todo, now), "todo");
+
+        // 文案：无时间 / 今天到期 / 已逾期。
+        let text = list_texts(&todo, now);
+        assert_eq!(text.badge, "待办");
+        assert_eq!(text.badge_kind, "todo");
+        assert_eq!(text.when_text, "无时间");
+        assert_eq!(text.summary, "待办");
+
+        let due_today = sample(
+            Schedule::Someday {
+                start_at_ms: None,
+                due_at_ms: Some(local_to_millis(now)),
+            },
+            true,
+            Status::Pending,
+        );
+        assert_eq!(list_texts(&due_today, now).when_text, "今天到期");
+
+        let overdue = sample(
+            Schedule::Someday {
+                start_at_ms: None,
+                due_at_ms: Some(local_to_millis(now - Duration::days(3))),
+            },
+            true,
+            Status::Pending,
+        );
+        assert_eq!(list_texts(&overdue, now).when_text, "已逾期 3 天");
+
+        // 勾选后：进「待办 · 已完成」，带完成时间。
+        let mut done = overdue;
+        done.acknowledged_at_ms = Some(local_to_millis(now));
+        let text = list_texts(&done, now);
+        assert_eq!(text.badge, "已完成");
+        assert_eq!(text.badge_kind, "todo-done");
+        assert!(text.when_text.starts_with("完成于"));
+
+        // 一整页待办也不该把调度线程吵醒。
+        let todos: Vec<Reminder> = (0..50)
+            .map(|_| {
+                sample(
+                    Schedule::Someday {
+                        start_at_ms: None,
+                        due_at_ms: None,
+                    },
+                    true,
+                    Status::Pending,
+                )
+            })
+            .collect();
+        assert_eq!(next_wake(&todos, now), None);
     }
 
     fn sample(schedule: Schedule, enabled: bool, status: Status) -> Reminder {

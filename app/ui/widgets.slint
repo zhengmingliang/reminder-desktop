@@ -319,6 +319,8 @@ export component Field inherits Rectangle {
     in property <length> icon-size: 16px;
     in property <length> icon-x: 10px;
     callback edited(string);
+    // 单行输入里按回车（快速添加用它分流待办/提醒）。
+    callback accepted(string);
 
     property <bool> focused: field-a.has-focus || field-b.has-focus;
     property <length> text-x: root.icon-name == "" ? root.pad-left : 34px;
@@ -365,6 +367,7 @@ export component Field inherits Rectangle {
         read-only: root.read-only;
         text <=> root.text;
         edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
     }
 
     field-b := TextInput {
@@ -381,6 +384,7 @@ export component Field inherits Rectangle {
         read-only: root.read-only;
         text <=> root.text;
         edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
     }
 
     if root.text == "" : Text {

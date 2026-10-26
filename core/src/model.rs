@@ -17,7 +17,8 @@ pub const COMMAND_MAX: usize = 1_000;
 /// 附加动作工作目录的长度上限。
 pub const WORKDIR_MAX: usize = 500;
 
-/// 三种触发方式。延迟和指定时间是一次性的，Cron 会一直循环。
+/// 四种触发方式。延迟和指定时间是一次性的，Cron 会一直循环，
+/// 待办不触发——它只是一张躺在列表里等勾选的卡。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Schedule {
@@ -36,6 +37,15 @@ pub enum Schedule {
         /// 最多触发多少次；到次数后标记为已触发。None 表示不限次数。
         #[serde(default)]
         max_occurrences: Option<u32>,
+    },
+    /// 待办：不弹窗、不响铃，调度完全跳过。开始与截止都可选，只是用来整理。
+    Someday {
+        /// 开始日期（本地零点，毫秒）；None 表示随时可以动手。
+        #[serde(default)]
+        start_at_ms: Option<i64>,
+        /// 截止日期（本地零点，毫秒）；None 表示没有期限。
+        #[serde(default)]
+        due_at_ms: Option<i64>,
     },
 }
 
@@ -106,6 +116,8 @@ pub enum Kind {
     Delay,
     At,
     Cron,
+    /// 待办：不定时间，只记事。
+    Someday,
 }
 
 impl Kind {
@@ -114,6 +126,7 @@ impl Kind {
             Self::Delay => "delay",
             Self::At => "at",
             Self::Cron => "cron",
+            Self::Someday => "someday",
         }
     }
 
@@ -121,6 +134,7 @@ impl Kind {
         match text {
             "at" => Self::At,
             "cron" => Self::Cron,
+            "someday" => Self::Someday,
             _ => Self::Delay,
         }
     }
@@ -158,6 +172,10 @@ pub struct Draft {
     pub action_value: String,
     /// 命令的工作目录（仅 command 用），空表示当前目录。
     pub action_workdir: String,
+    /// 待办的开始日期（YYYY-MM-DD），空表示不定。
+    pub start_date: String,
+    /// 待办的截止日期（YYYY-MM-DD），空表示没有期限。
+    pub due_date: String,
 }
 
 impl Draft {
@@ -184,6 +202,8 @@ impl Draft {
             action_kind: String::new(),
             action_value: String::new(),
             action_workdir: String::new(),
+            start_date: String::new(),
+            due_date: String::new(),
         }
     }
 }
@@ -279,6 +299,13 @@ impl Reminder {
                 String::new(),
                 expression.clone(),
             ),
+            Schedule::Someday { .. } => (
+                Kind::Someday,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
+            ),
         };
         let (cron_end, cron_max) = match &self.schedule {
             Schedule::Cron {
@@ -290,6 +317,20 @@ impl Reminder {
                     .map(|ms| millis_to_local(ms).format("%Y-%m-%d").to_string())
                     .unwrap_or_default(),
                 max_occurrences.map(|n| n.to_string()).unwrap_or_default(),
+            ),
+            _ => (String::new(), String::new()),
+        };
+        let (start_date, due_date) = match &self.schedule {
+            Schedule::Someday {
+                start_at_ms,
+                due_at_ms,
+            } => (
+                start_at_ms
+                    .map(|ms| millis_to_local(ms).format("%Y-%m-%d").to_string())
+                    .unwrap_or_default(),
+                due_at_ms
+                    .map(|ms| millis_to_local(ms).format("%Y-%m-%d").to_string())
+                    .unwrap_or_default(),
             ),
             _ => (String::new(), String::new()),
         };
@@ -321,6 +362,8 @@ impl Reminder {
                 }
                 _ => String::new(),
             },
+            start_date,
+            due_date,
         }
     }
 

@@ -18,9 +18,19 @@ pub fn is_add(args: &[String]) -> bool {
     matches!(args.first().map(String::as_str), Some("add"))
 }
 
+/// 执行 `todo` 子命令：建一张待办卡。`args` 是子命令名之后的参数。
+pub fn run_todo(args: &[String]) -> Result<(), String> {
+    let draft = cli_core::parse_todo(args)?;
+    finish_add(draft)
+}
+
 /// 执行 `add` 子命令。`args` 是子命令名之后的参数。
 pub fn run(args: &[String]) -> Result<(), String> {
     let draft = cli_core::parse_add(args, Local::now())?;
+    finish_add(draft)
+}
+
+fn finish_add(draft: Draft) -> Result<(), String> {
     let data_dir = default_data_dir();
     fs::create_dir_all(&data_dir).map_err(|error| format!("无法创建数据目录：{error}"))?;
     match instance::try_primary(&data_dir)? {
@@ -79,5 +89,6 @@ fn summarize(reminder: &Reminder) -> String {
             format!("{}", millis_to_local(*fire_at_ms).format("%Y-%m-%d %H:%M"))
         }
         Schedule::Cron { expression, .. } => format!("Cron {expression}"),
+        Schedule::Someday { .. } => "待办".to_string(),
     }
 }

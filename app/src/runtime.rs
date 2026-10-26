@@ -508,6 +508,8 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
             Schedule::Delay { .. } => "延迟提醒",
             Schedule::At { .. } => "指定时间",
             Schedule::Cron { .. } => "Cron",
+            // 待办永远不弹窗，这里只是让 match 完整。
+            Schedule::Someday { .. } => "待办",
         }
         .to_string(),
         late: hit.late,
