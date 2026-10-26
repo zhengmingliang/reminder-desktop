@@ -4,17 +4,16 @@
 //! 外部点击，所以 Slint / winit 这一层完全收不到「用户在别处点了一下」的事件。
 //! 结果就是菜单弹出来之后只能靠点菜单自己的条目关掉。
 //!
-//! 做法是经典的弹出菜单套路：用 `XGrabPointer` 独占指针。抓取期间所有按键事件都会
-//! 先送到我们指定的窗口；只要按下的点不在菜单矩形里，就主动关掉菜单并释放抓取。
-//! 抓取本身还会让菜单在鼠标移出时保持 hover 状态，和系统原生菜单一致。
+//! 在 X11 上，我们不要用 `XGrabPointer` 抢占指针：那样会把菜单自己的点击事件也截走，
+//! 导致菜单项的 `TouchArea.clicked` 收不到。代替方案是监听根窗口上的 XI2 RawButton
+//! 事件，并在事件到达时查询当前指针位置；只有点到了菜单外面才关闭菜单，菜单内点击
+//! 仍由 Slint / winit 正常处理。
 //!
 //! 平台差异：
-//! - X11：走上面的抓取路径。
-//! - Wayland：协议不允许客户端抢指针，这里直接返回「不支持」，由调用方退回到
-//!   「菜单失焦就关」这条软路径。
+//! - X11：走 XI2 RawButton 监听路径，不抢指针。
+//! - Wayland 或 XI2 不可用时：这里返回「不支持」，由调用方退回到「菜单失焦就关」的软路径。
 
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 use std::sync::mpsc;
@@ -33,35 +32,38 @@ pub struct MenuRect {
 }
 
 impl MenuRect {
-    /// 点在不在菜单里。只有 X11 的抓取路径会问它；其它平台保留定义给测试与后续复用。
+    /// 判断点是否位于菜单内。
     #[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
     pub fn contains(&self, px: i32, py: i32) -> bool {
         px >= self.x && px < self.x + self.width && py >= self.y && py < self.y + self.height
     }
 }
 
+/// 监听器状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WatchStatus {
+    Pending,
+    OutsideClick,
+    Unavailable,
+}
+
 /// 监听器对外暴露的控制端。
 pub struct OutsideClickWatch {
     stop: Sender<()>,
-    /// 关闭信号：菜单该收起来了。用一个共享标志 + 通道，避免重复触发。
-    closed: Arc<Mutex<Receiver<()>>>,
+    events: Receiver<WatchStatus>,
 }
 
 impl OutsideClickWatch {
-    /// 是否收到了「点在外面」的通知（非阻塞）。
-    pub fn take_outside_click(&self) -> bool {
-        let guard = match self.closed.lock() {
-            Ok(guard) => guard,
-            Err(error) => error.into_inner(),
-        };
-        let mut hit = false;
-        while guard.try_recv().is_ok() {
-            hit = true;
+    /// 读取监听状态（非阻塞）。线程退出或通道断开都视为不可用。
+    pub fn poll(&self) -> WatchStatus {
+        match self.events.try_recv() {
+            Ok(status) => status,
+            Err(TryRecvError::Empty) => WatchStatus::Pending,
+            Err(TryRecvError::Disconnected) => WatchStatus::Unavailable,
         }
-        hit
     }
 
-    /// 菜单关掉之后调用，结束监听线程并释放指针抓取。
+    /// 菜单关掉之后调用，结束监听线程。
     pub fn stop(&self) {
         let _ = self.stop.send(());
     }
@@ -73,12 +75,11 @@ impl Drop for OutsideClickWatch {
     }
 }
 
-/// 开始监听菜单外的点击。返回 None 表示当前平台做不了（Wayland），
-/// 调用方应当退回「失焦即关」的软路径。
+/// 开始监听菜单外的点击。平台或 XI2 不支持时返回 None，调用方应退回软路径。
 pub fn watch(rect: MenuRect) -> Option<OutsideClickWatch> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        // 纯 Wayland 会话没有 X 服务器可用，抢指针这条路走不通。
+        // 纯 Wayland 会话没有 X 服务器可用，无法使用 XI2 监听。
         if std::env::var_os("WAYLAND_DISPLAY").is_some() && std::env::var_os("DISPLAY").is_none() {
             return None;
         }
@@ -93,80 +94,104 @@ pub fn watch(rect: MenuRect) -> Option<OutsideClickWatch> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn start_x11(rect: MenuRect) -> Option<OutsideClickWatch> {
-    use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, GrabMode, GrabStatus};
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xinput::{ConnectionExt as _, Device, EventMask, XIEventMask};
 
     let (connection, screen_num) = x11rb::connect(None).ok()?;
     let screen = connection.setup().roots.get(screen_num)?;
     let root = screen.root;
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
-    let (closed_tx, closed_rx) = mpsc::channel::<()>();
-    let closed = Arc::new(Mutex::new(closed_rx));
+    let (events_tx, events_rx) = mpsc::channel::<WatchStatus>();
 
-    let spawned = thread::Builder::new()
+    let version_ok = connection
+        .xinput_xi_query_version(2, 2)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .is_some();
+    if !version_ok {
+        return None;
+    }
+
+    let subscribed = connection
+        .xinput_xi_select_events(
+            root,
+            &[EventMask {
+                deviceid: Device::ALL_MASTER.into(),
+                mask: vec![
+                    XIEventMask::RAW_BUTTON_PRESS,
+                    XIEventMask::RAW_BUTTON_RELEASE,
+                ],
+            }],
+        )
+        .ok()
+        .is_some_and(|cookie| cookie.check().is_ok());
+    if !subscribed {
+        return None;
+    }
+
+    thread::Builder::new()
         .name("tray-menu-outside-click".into())
-        .spawn(move || {
-            // 抓取指针：所有按键事件都先送到 root。owner_events=false 让我们能拿到
-            // 全局坐标，不必关心点在哪个子窗口上。
-            let grabbed = connection
-                .grab_pointer(
-                    false,
-                    root,
-                    EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE,
-                    GrabMode::ASYNC,
-                    GrabMode::ASYNC,
-                    x11rb::NONE,
-                    x11rb::NONE,
-                    x11rb::CURRENT_TIME,
-                )
-                .ok()
-                .and_then(|cookie| cookie.reply().ok())
-                .map(|reply| reply.status == GrabStatus::SUCCESS)
-                .unwrap_or(false);
-            if !grabbed {
-                // 抓不到就别假装能监听：让调用方知道这条路失败，退回软路径。
-                let _ = closed_tx.send(());
-                return;
+        .spawn(move || loop {
+            match stop_rx.try_recv() {
+                Ok(()) => break,
+                Err(TryRecvError::Disconnected) => break,
+                Err(TryRecvError::Empty) => {}
             }
-            loop {
-                if stop_rx.try_recv().is_ok() {
+            let event = match connection.poll_for_event() {
+                Ok(Some(event)) => event,
+                Ok(None) => {
+                    thread::sleep(Duration::from_millis(20));
+                    continue;
+                }
+                Err(_) => {
+                    let _ = events_tx.send(WatchStatus::Unavailable);
                     break;
                 }
-                let event = match connection.poll_for_event() {
-                    Ok(Some(event)) => event,
-                    Ok(None) => {
-                        thread::sleep(Duration::from_millis(20));
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                use x11rb::protocol::Event;
-                match event {
-                    // 松开在菜单外、按下也在菜单外的，才当作「点外面」。
-                    // 只看 ButtonRelease：按下那一刻菜单可能刚因为拖动而移动。
-                    Event::ButtonRelease(release) => {
-                        if !rect.contains(release.root_x as i32, release.root_y as i32) {
-                            let _ = closed_tx.send(());
+            };
+            use x11rb::protocol::Event;
+            match event {
+                Event::XinputRawButtonPress(_) | Event::XinputRawButtonRelease(_) => {
+                    match xinput_click_outside(&connection, root, rect) {
+                        Ok(true) => {
+                            let _ = events_tx.send(WatchStatus::OutsideClick);
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(()) => {
+                            let _ = events_tx.send(WatchStatus::Unavailable);
                             break;
                         }
                     }
-                    // 菜单自己被销毁/重映射时也退出，避免抓着指针不放。
-                    Event::DestroyNotify(_) => break,
-                    _ => {}
                 }
+                _ => {}
             }
-            let _ = connection.ungrab_pointer(x11rb::CURRENT_TIME);
         })
         .ok()?;
 
-    if spawned.is_finished() {
-        // 线程瞬间结束，说明抓取失败。
-        return None;
-    }
     Some(OutsideClickWatch {
         stop: stop_tx,
-        closed,
+        events: events_rx,
     })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn xinput_click_outside<C>(
+    connection: &C,
+    root: x11rb::protocol::xproto::Window,
+    rect: MenuRect,
+) -> Result<bool, ()>
+where
+    C: x11rb::connection::Connection + x11rb::protocol::xproto::ConnectionExt + ?Sized,
+{
+    let reply = connection
+        .query_pointer(root)
+        .map_err(|_| ())?
+        .reply()
+        .map_err(|_| ())?;
+    if !reply.same_screen {
+        return Err(());
+    }
+    Ok(!rect.contains(i32::from(reply.root_x), i32::from(reply.root_y)))
 }
 
 #[cfg(test)]
@@ -190,14 +215,14 @@ mod tests {
         assert!(!rect.contains(0, 0), "左上角之外必须判为外部点击");
     }
 
-    /// 抓取真的生效：抓取期间另一条连接再抓应当失败，释放之后又能抓到。
+    /// XI2 监听不应该抢指针：菜单里、菜单外的事件都应由 Slint / winit 正常处理，
+    /// 我们只观察「点击是否落在菜单外」并在该时机关闭菜单。
     ///
-    /// 这条比「合成一次点击」更可靠：XTest 的合成事件在 Xvfb / 部分合成器上
-    /// 不一定走抓取路径，用它做断言会得到与时好时坏的测试。而「抢不到指针」
-    /// 是 X 服务器的确定行为，正好能证明抓取已经挂上。
+    /// 所以这里的断言改为：监听开启后，另一条连接仍然能抓到指针；关闭监听后也不应
+    /// 造成额外的全局阻塞。
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
-    fn grab_blocks_a_second_client_and_releases_on_stop() {
+    fn xi2_watch_does_not_grab_pointer() {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, GrabStatus};
 
@@ -229,64 +254,128 @@ mod tests {
                 .map(|reply| reply.status)
         };
 
-        // 先确认基线：没人抓的时候能抓到，抓完立刻放手。
-        if try_grab() != Some(GrabStatus::SUCCESS) {
-            eprintln!("当前环境不允许抓指针，跳过");
-            return;
-        }
-        let _ = connection.ungrab_pointer(x11rb::CURRENT_TIME);
-        let _ = connection.flush();
-
-        let rect = MenuRect {
+        // 基线：不论监听器是否开启，另一客户端都应可抓到指针；我们不吞掉输入。
+        let Some(watch) = watch(MenuRect {
             x: 40,
             y: 40,
             width: 200,
             height: 200,
-        };
-        let Some(watch) = watch(rect) else {
+        }) else {
             eprintln!("watch 未启用（可能是 Wayland），跳过");
             return;
         };
-        // 给监听线程一点时间完成抓取。
         std::thread::sleep(Duration::from_millis(150));
 
-        let blocked = try_grab();
-        let blocked_ok = blocked.is_some_and(|status| status != GrabStatus::SUCCESS);
-        if !blocked_ok {
-            // 万一抓到了，先放掉，避免影响后面的断言逻辑。
-            let _ = connection.ungrab_pointer(x11rb::CURRENT_TIME);
-            let _ = connection.flush();
-        }
-        assert!(
-            blocked_ok,
-            "监听生效时别的客户端不该抓到指针（实际 {:?}）",
-            blocked
+        let grabbed = try_grab();
+        assert_eq!(
+            grabbed,
+            Some(GrabStatus::SUCCESS),
+            "XI2 监听必须不抢指针，否则菜单项点击会被吞掉（实际 {:?}）",
+            grabbed
         );
+        let _ = connection.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = connection.flush();
 
-        // 菜单关闭 → 释放抓取 → 别的客户端又能抓到。
         watch.stop();
         drop(watch);
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(100));
         assert_eq!(
             try_grab(),
             Some(GrabStatus::SUCCESS),
-            "菜单关掉后必须把指针放出来，否则整个桌面点不动"
+            "停止监听后仍然不能留下全局抓取副作用"
         );
         let _ = connection.ungrab_pointer(x11rb::CURRENT_TIME);
         let _ = connection.flush();
     }
 
+    #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
-    fn take_outside_click_is_idempotent() {
-        let (tx, rx) = mpsc::channel::<()>();
+    fn xi2_watch_detects_click_outside_but_ignores_click_inside() {
+        if std::env::var_os("REMINDER_X11_TESTS").is_none() {
+            eprintln!("设置 REMINDER_X11_TESTS=1 后在隔离的 X11/Xvfb 会话中运行");
+            return;
+        }
+
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::ConnectionExt as _;
+
+        let (connection, screen_num) =
+            x11rb::connect(None).expect("测试要求可用的隔离 X11 display");
+        let root = connection.setup().roots[screen_num].root;
+        let watch = watch(MenuRect {
+            x: 40,
+            y: 40,
+            width: 200,
+            height: 200,
+        })
+        .expect("隔离 X11 display 必须支持 XI2 RawButton");
+
+        connection
+            .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 80, 80)
+            .expect("warp pointer")
+            .check()
+            .expect("warp pointer request");
+        connection.flush().expect("flush pointer warp");
+        std::thread::sleep(Duration::from_millis(80));
+        fake_click(&connection, root, 80, 80);
+        let inside_deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while std::time::Instant::now() < inside_deadline {
+            assert_eq!(watch.poll(), WatchStatus::Pending, "菜单内点击不应关闭菜单");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        connection
+            .warp_pointer(x11rb::NONE, root, 0, 0, 0, 0, 500, 500)
+            .expect("warp pointer")
+            .check()
+            .expect("warp pointer request");
+        connection.flush().expect("flush pointer warp");
+        std::thread::sleep(Duration::from_millis(80));
+        fake_click(&connection, root, 500, 500);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while std::time::Instant::now() < deadline && watch.poll() == WatchStatus::Pending {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            watch.poll(),
+            WatchStatus::OutsideClick,
+            "菜单外点击应通知关闭"
+        );
+        watch.stop();
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn fake_click(connection: &x11rb::rust_connection::RustConnection, root: u32, x: i16, y: i16) {
+        use x11rb::connection::Connection as _;
+        use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT};
+        use x11rb::protocol::xtest::ConnectionExt as _;
+
+        for event_type in [BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT] {
+            connection
+                .xtest_fake_input(event_type, 1, x11rb::CURRENT_TIME, root, x, y, 0)
+                .expect("XTest fake input")
+                .check()
+                .expect("XTest fake input request");
+        }
+        connection.flush().expect("flush fake click");
+    }
+
+    #[test]
+    fn watch_poll_distinguishes_events_and_listener_failure() {
+        let (event_tx, event_rx) = mpsc::channel();
         let watch = OutsideClickWatch {
             stop: mpsc::channel().0,
-            closed: Arc::new(Mutex::new(rx)),
+            events: event_rx,
         };
-        assert!(!watch.take_outside_click(), "没有通知时不该误判");
-        tx.send(()).unwrap();
-        tx.send(()).unwrap();
-        assert!(watch.take_outside_click());
-        assert!(!watch.take_outside_click(), "同一次通知只消费一次");
+        assert_eq!(watch.poll(), WatchStatus::Pending);
+        event_tx.send(WatchStatus::OutsideClick).unwrap();
+        assert_eq!(watch.poll(), WatchStatus::OutsideClick);
+        event_tx.send(WatchStatus::Unavailable).unwrap();
+        assert_eq!(watch.poll(), WatchStatus::Unavailable);
+        assert_eq!(watch.poll(), WatchStatus::Pending);
+
+        drop(event_tx);
+        assert_eq!(watch.poll(), WatchStatus::Unavailable);
     }
 }

@@ -1027,13 +1027,24 @@ mod tests {
         assert_eq!(laptop_anchor.monitor_x, 1920);
         assert_eq!(laptop_anchor.monitor_scale_milli, 2000);
         let scale = laptop_anchor.monitor_scale_milli as f32 / 1000.0;
-        let (x, y) = tray_menu_origin(
+        let physical_menu_w = (MENU_W as f32 * scale).round() as i32;
+        let physical_menu_h = 584;
+        let (bottom_x, bottom_y) =
+            tray_menu_origin(&laptop_anchor, physical_menu_w, physical_menu_h);
+        assert!(bottom_x >= 1920 && bottom_x + physical_menu_w <= 4480);
+        assert!(bottom_y >= 0 && bottom_y + physical_menu_h <= 1600);
+        assert_eq!(bottom_y, 960);
+
+        let logical_height_misused_as_physical = (physical_menu_h as f32 / scale).round() as i32;
+        let (_, wrong_y) = tray_menu_origin(
             &laptop_anchor,
-            (MENU_W as f32 * scale).round() as i32,
-            (MENU_H as f32 * scale).round() as i32,
+            physical_menu_w,
+            logical_height_misused_as_physical,
         );
-        assert!(x >= 1920 && x + 528 <= 4480);
-        assert!(y >= 0 && y + 584 <= 1600);
+        assert!(
+            wrong_y + physical_menu_h > 1600,
+            "回归场景应能暴露把逻辑高度当成物理高度的错误"
+        );
     }
 
     #[test]

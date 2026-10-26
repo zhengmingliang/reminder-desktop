@@ -4715,9 +4715,9 @@ impl Session {
             let Some(menu) = placed.upgrade() else {
                 return;
             };
-            let actual = menu.window().size().to_logical(scale);
-            let actual_w = (actual.width.round() as i32).max(1);
-            let actual_h = (actual.height.round() as i32).max(1);
+            let actual = menu.window().size();
+            let actual_w = (actual.width as i32).max(1);
+            let actual_h = (actual.height as i32).max(1);
             // 用真实高度重算落点：贴到屏幕底边时菜单会向上翻。
             let (x, y) = xembed_tray::tray_menu_origin(&anchor, actual_w, actual_h);
             menu.window()
@@ -4735,7 +4735,7 @@ impl Session {
     }
 
     fn close_tray_menu(&self) {
-        // 先收监听器：它会释放指针抓取，避免菜单关掉之后还占着鼠标。
+        // 先停掉点击监听，避免菜单关掉后监听线程还在运行。
         if let Some(watch) = self.menu_watch.borrow_mut().take() {
             watch.stop();
         }
@@ -4744,23 +4744,29 @@ impl Session {
         }
     }
 
-    /// 轮询菜单外的点击。抓取失败（Wayland）时退回「主窗口不是活动窗口就关」。
+    /// 轮询菜单外点击；XI2 不可用或运行期故障时退回焦点软路径。
     fn poll_tray_menu_outside(&self) {
         if self.menu.borrow().is_none() {
             return;
         }
-        let outside = self
+        let status = self
             .menu_watch
             .borrow()
             .as_ref()
-            .map(|watch| watch.take_outside_click())
-            .unwrap_or(false);
-        if outside {
-            self.close_tray_menu();
-            return;
+            .map(crate::menu_watch::OutsideClickWatch::poll)
+            .unwrap_or(crate::menu_watch::WatchStatus::Unavailable);
+        match status {
+            crate::menu_watch::WatchStatus::OutsideClick => {
+                self.close_tray_menu();
+                return;
+            }
+            crate::menu_watch::WatchStatus::Unavailable => {
+                if let Some(watch) = self.menu_watch.borrow_mut().take() {
+                    watch.stop();
+                }
+            }
+            crate::menu_watch::WatchStatus::Pending => {}
         }
-        // 软路径：没有抓取能力时，用「主窗口失去焦点」当作外部点击的近似信号。
-        // 只在菜单确实没有指针抓取（Wayland）时才启用，避免和精确路径重复关闭。
         if self.menu_watch.borrow().is_none() && !main_window_focused(self) {
             self.close_tray_menu();
         }
