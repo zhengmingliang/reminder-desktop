@@ -42,6 +42,18 @@ pub fn enabled() -> bool {
     std::env::var("REMINDER_SYSTEM_NOTIFY").is_ok_and(|value| value == "1" || value == "always")
 }
 
+/// 系统通知兜底的延迟：弹窗先弹，仍未处理才补发，不再两者同时出现。
+/// 弹窗被确认、稍后或关掉后，兜底随弹窗槽位一起取消。
+pub const FALLBACK_DELAY_MS: u64 = 10 * 60 * 1000;
+
+/// 该不该安排一次延迟兜底：安静时段（静音弹窗）与明确关掉兜底的会话都不排。
+pub fn fallback_delay(enabled: bool, quiet: bool) -> Option<u64> {
+    if quiet || !enabled {
+        return None;
+    }
+    Some(FALLBACK_DELAY_MS)
+}
+
 /// 把一条提醒送出去。装了消息通知模块就路由过去；否则走本机系统通知。
 pub fn dispatch(title: &str, body: &str) -> Result<Dispatch, String> {
     if let Some(bin) = bridge_program() {
@@ -293,6 +305,18 @@ mod tests {
 
     /// 这几个测试会改进程环境变量，必须串行。
     static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    /// 延迟兜底的排期规则：安静时段和明确关掉的会话都不排，其余等延迟到期。
+    #[test]
+    fn fallback_delay_follows_quiet_and_enabled() {
+        assert_eq!(fallback_delay(true, true), None, "勿扰静音不排兜底");
+        assert_eq!(fallback_delay(false, false), None, "会话不需要就不排");
+        assert_eq!(
+            fallback_delay(true, false),
+            Some(FALLBACK_DELAY_MS),
+            "正常会话排一次延迟兜底"
+        );
+    }
 
     #[test]
     fn override_env_forces_notifications_on() {

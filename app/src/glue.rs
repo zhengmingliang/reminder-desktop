@@ -2661,8 +2661,7 @@ impl Session {
         }
         let count = notices.len();
         for notice in notices {
-            self.send_fallback_notification(&notice);
-            self.open_popup(notice);
+            self.open_popup(notice, true);
         }
         self.toast(&format!("重新弹出 {count} 条错过的提醒"));
     }
@@ -3732,42 +3731,12 @@ impl Session {
         };
         let fired_ids: Vec<String> = notices.iter().map(|item| item.id.clone()).collect();
         for notice in notices {
-            if !quiet {
-                self.send_fallback_notification(&notice);
-            }
-            self.open_popup(notice);
+            self.open_popup(notice, !quiet);
         }
         if let Some(rest) = overflow {
-            if !quiet {
-                let body = rest
-                    .iter()
-                    .map(|item| format!("· {}", item.title))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let summary = Notice {
-                    id: String::new(),
-                    title: format!("还有 {} 条提醒同时到期", rest.len()),
-                    body,
-                    when_text: "这些提醒已记为已触发，弹窗里可逐条签收".into(),
-                    note: String::new(),
-                    sound_enabled: false,
-                    sound_path: String::new(),
-                    snooze: false,
-                    snooze_count: 0,
-                    kind_label: "同时到期".into(),
-                    late: false,
-                    missed: 0,
-                    tag: String::new(),
-                    priority_label: String::new(),
-                    priority_kind: "normal".into(),
-                    urgent: false,
-                    snooze_left: None,
-                    action: None,
-                    instant: false,
-                };
-                self.send_fallback_notification(&summary);
-            }
-            self.open_inbox_popup(rest);
+            // 系统通知兜底由收件箱弹窗延迟安排：签收完就不再有通知，
+            // 带着未签收的行关掉时立刻补一条剩余名单。
+            self.open_inbox_popup(rest, !quiet);
         }
         self.refresh_list();
         let loaded_id = self.loaded.borrow().as_ref().map(|item| item.id.clone());
@@ -3799,7 +3768,7 @@ impl Session {
         }
     }
 
-    fn open_popup(self: &Rc<Self>, notice: Notice) {
+    fn open_popup(self: &Rc<Self>, notice: Notice, allow_fallback: bool) {
         // 弹窗尺寸（逻辑像素）：popup.slint 里的窗口宽高，稍后次数用完时会矮一截。
         let (logical_w, logical_h) = if notice.snooze_left == Some(0) {
             (440u32, POPUP_HEIGHT_BLOCKED)
@@ -4073,6 +4042,24 @@ impl Session {
             },
         );
         timers.push(suggestion_timer);
+        // 系统通知兜底是「延迟保险」：弹窗先弹，超时仍未处理才补发一条系统通知，
+        // 不再和弹窗同时出现。弹窗被确认、稍后或关掉时槽位从 popups 移除，
+        // 定时器随槽位一起销毁，兜底自动取消。
+        if let Some(delay) = crate::notify::fallback_delay(allow_fallback, false) {
+            let timer = slint::Timer::default();
+            let weak_session = Rc::downgrade(self);
+            let fallback_notice = notice.clone();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(delay),
+                move || {
+                    if let Some(session) = weak_session.upgrade() {
+                        session.send_fallback_notification(&fallback_notice);
+                    }
+                },
+            );
+            timers.push(timer);
+        }
         self.play_notice_sound(notice.sound_enabled, &notice.sound_path);
         self.popups.borrow_mut().push(PopupSlot {
             id,
@@ -4083,7 +4070,7 @@ impl Session {
 
     /// 同时到期的第 6 条起进收件箱弹窗：逐条签收，签一条少一条，签完自动收起。
     /// 收件箱不做稍后提醒——这些条目已被记为「已触发」，要重新安排时间去主窗口编辑。
-    fn open_inbox_popup(self: &Rc<Self>, rest: Vec<Notice>) {
+    fn open_inbox_popup(self: &Rc<Self>, rest: Vec<Notice>, allow_fallback: bool) {
         if rest.is_empty() {
             return;
         }
@@ -4142,10 +4129,21 @@ impl Session {
         }
 
         // 标题栏的 × ：不签收直接收起（这些条目保持「已触发」状态，和普通弹窗一致）。
+        // 收起时若还有没签的行，立刻把剩余名单补成一条系统通知，别让它们无声消失。
         let popups = self.popups.clone();
+        let model_for_close = model.clone();
+        let session_for_close = self.clone();
+        let close_fallback = allow_fallback;
         popup.on_dismiss({
             let popups = popups.clone();
-            move || dismiss_popup(&popups, id, true)
+            move || {
+                if close_fallback {
+                    if let Some(summary) = inbox_summary_notice(&model_for_close) {
+                        session_for_close.send_fallback_notification(&summary);
+                    }
+                }
+                dismiss_popup(&popups, id, true);
+            }
         });
         // 逐条签收：空 id 是没有落库的立即弹窗，只从列表移除不写确认状态。
         let session_for_ack = self.clone();
@@ -4187,7 +4185,14 @@ impl Session {
         popup.on_open_main(move || session.open_reminder(""));
         popup.window().on_close_requested({
             let popups = popups.clone();
+            let model_for_close = model.clone();
+            let session_for_close = self.clone();
             move || {
+                if close_fallback {
+                    if let Some(summary) = inbox_summary_notice(&model_for_close) {
+                        session_for_close.send_fallback_notification(&summary);
+                    }
+                }
                 dismiss_popup(&popups, id, false);
                 slint::CloseRequestResponse::HideWindow
             }
@@ -4197,6 +4202,25 @@ impl Session {
             self.log
                 .log("ERROR", &format!("无法显示收件箱弹窗：{error}"));
             return;
+        }
+        // 延迟兜底：收件箱挂着没签完时，超时把剩余名单发成一条系统通知。
+        let mut timers = Vec::new();
+        if let Some(delay) = crate::notify::fallback_delay(allow_fallback, false) {
+            let timer = slint::Timer::default();
+            let weak_session = Rc::downgrade(self);
+            let model_for_timer = model.clone();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(delay),
+                move || {
+                    if let Some(session) = weak_session.upgrade() {
+                        if let Some(summary) = inbox_summary_notice(&model_for_timer) {
+                            session.send_fallback_notification(&summary);
+                        }
+                    }
+                },
+            );
+            timers.push(timer);
         }
         place_window(
             popup.window(),
@@ -4945,31 +4969,35 @@ impl Session {
             }
             reminder_core::Schedule::Cron { .. } => texts.when_text.clone(),
         };
-        self.open_popup(Notice {
-            id: reminder.id.clone(),
-            title: reminder.title.clone(),
-            body: if reminder.body.trim().is_empty() {
-                "（没有正文）".to_string()
-            } else {
-                reminder.body.clone()
+        self.open_popup(
+            Notice {
+                id: reminder.id.clone(),
+                title: reminder.title.clone(),
+                body: if reminder.body.trim().is_empty() {
+                    "（没有正文）".to_string()
+                } else {
+                    reminder.body.clone()
+                },
+                when_text: when,
+                note: "这是预览，不会改动已保存的提醒。".to_string(),
+                kind_label: texts.badge.clone(),
+                snooze: false,
+                snooze_count: 0,
+                sound_enabled: false,
+                sound_path: String::new(),
+                late: false,
+                missed: 0,
+                tag: reminder.tag_text().to_string(),
+                priority_label: reminder.priority.label().to_string(),
+                priority_kind: texts.priority_kind.clone(),
+                urgent: reminder.priority.breaks_dnd(),
+                snooze_left: reminder.snooze_remaining(),
+                action: reminder.action.clone(),
+                instant: false,
             },
-            when_text: when,
-            note: "这是预览，不会改动已保存的提醒。".to_string(),
-            kind_label: texts.badge.clone(),
-            snooze: false,
-            snooze_count: 0,
-            sound_enabled: false,
-            sound_path: String::new(),
-            late: false,
-            missed: 0,
-            tag: reminder.tag_text().to_string(),
-            priority_label: reminder.priority.label().to_string(),
-            priority_kind: texts.priority_kind.clone(),
-            urgent: reminder.priority.breaks_dnd(),
-            snooze_left: reminder.snooze_remaining(),
-            action: reminder.action.clone(),
-            instant: false,
-        });
+            // 预览弹窗不是真提醒：绝不安排系统通知兜底。
+            false,
+        );
         ui.set_status_text("预览弹窗".into());
     }
 
@@ -5179,9 +5207,8 @@ impl Session {
     /// 命令行或外部工具要求马上弹一次。不写入提醒列表，关掉就结束。
     fn open_instant(self: &Rc<Self>, title: &str, body: &str) {
         let notice = instant_notice(title, body, false, 0);
-        self.send_fallback_notification(&notice);
         self.log.log("INFO", &format!("立即弹窗：{title}"));
-        self.open_popup(notice);
+        self.open_popup(notice, true);
     }
 
     fn tick_clock(&self) {
@@ -5222,6 +5249,40 @@ fn main_window_focused(session: &Session) -> bool {
         .upgrade()
         .and_then(|ui| with_winit(ui.window(), |window| window.has_focus()))
         .unwrap_or(false)
+}
+
+/// 收件箱当前剩余行拼成的一条汇总通知。全部签完返回 None（没什么要兜底的）。
+fn inbox_summary_notice(model: &VecModel<InboxRow>) -> Option<Notice> {
+    let mut titles = Vec::new();
+    for index in 0..model.row_count() {
+        if let Some(row) = model.row_data(index) {
+            titles.push(format!("· {}", row.title));
+        }
+    }
+    if titles.is_empty() {
+        return None;
+    }
+    Some(Notice {
+        id: String::new(),
+        title: format!("还有 {} 条提醒同时到期", titles.len()),
+        body: titles.join("\n"),
+        when_text: "这些提醒已记为已触发，可在主窗口里处理".into(),
+        note: String::new(),
+        sound_enabled: false,
+        sound_path: String::new(),
+        snooze: false,
+        snooze_count: 0,
+        kind_label: "同时到期".into(),
+        late: false,
+        missed: 0,
+        tag: String::new(),
+        priority_label: String::new(),
+        priority_kind: "normal".into(),
+        urgent: false,
+        snooze_left: None,
+        action: None,
+        instant: false,
+    })
 }
 
 fn dismiss_popup(popups: &Rc<RefCell<Vec<PopupSlot>>>, id: u64, hide: bool) {
