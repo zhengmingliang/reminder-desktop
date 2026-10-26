@@ -88,6 +88,8 @@ const POPUP_WIDTH: u32 = 440;
 const POPUP_HEIGHT: u32 = 604;
 /// 稍后次数用完后那块收成一行提示，窗口跟着矮一截。
 const POPUP_HEIGHT_BLOCKED: u32 = 400;
+/// 收件箱模式（同时到期逐条签收）的高度：没有正文框和稍后区块，列表占满剩余空间。
+const POPUP_HEIGHT_INBOX: u32 = 520;
 
 /// 两个可自定的组合键分别管什么。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3683,34 +3685,11 @@ impl Session {
             .cloned()
             .collect();
         self.record_missed(missed);
+        // 超过 5 条同时到期：前 5 条照常整弹（弹窗栈错开 28px），剩下的进收件箱
+        // 逐条签收——以前是合成一条只读摘要，谁被处理过一眼看不出来。
+        // 系统通知兜底仍发一条汇总，让通知中心里有完整名单。
         let overflow = if notices.len() > 5 {
-            let rest = notices.split_off(5);
-            let body = rest
-                .iter()
-                .map(|item| format!("· {}", item.title))
-                .collect::<Vec<_>>()
-                .join("\n");
-            Some(Notice {
-                id: String::new(),
-                title: format!("还有 {} 条提醒同时到期", rest.len()),
-                body,
-                when_text: "这些提醒已记为已触发，可在主窗口里重新编辑".into(),
-                note: String::new(),
-                sound_enabled: false,
-                sound_path: String::new(),
-                snooze: false,
-                snooze_count: 0,
-                kind_label: "同时到期".into(),
-                late: false,
-                missed: 0,
-                tag: String::new(),
-                priority_label: String::new(),
-                priority_kind: "normal".into(),
-                urgent: false,
-                snooze_left: None,
-                action: None,
-                instant: false,
-            })
+            Some(notices.split_off(5))
         } else {
             None
         };
@@ -3721,11 +3700,37 @@ impl Session {
             }
             self.open_popup(notice);
         }
-        if let Some(summary) = overflow {
+        if let Some(rest) = overflow {
             if !quiet {
+                let body = rest
+                    .iter()
+                    .map(|item| format!("· {}", item.title))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let summary = Notice {
+                    id: String::new(),
+                    title: format!("还有 {} 条提醒同时到期", rest.len()),
+                    body,
+                    when_text: "这些提醒已记为已触发，弹窗里可逐条签收".into(),
+                    note: String::new(),
+                    sound_enabled: false,
+                    sound_path: String::new(),
+                    snooze: false,
+                    snooze_count: 0,
+                    kind_label: "同时到期".into(),
+                    late: false,
+                    missed: 0,
+                    tag: String::new(),
+                    priority_label: String::new(),
+                    priority_kind: "normal".into(),
+                    urgent: false,
+                    snooze_left: None,
+                    action: None,
+                    instant: false,
+                };
                 self.send_fallback_notification(&summary);
             }
-            self.open_popup(summary);
+            self.open_inbox_popup(rest);
         }
         self.refresh_list();
         let loaded_id = self.loaded.borrow().as_ref().map(|item| item.id.clone());
@@ -4032,6 +4037,174 @@ impl Session {
         );
         timers.push(suggestion_timer);
         self.play_notice_sound(notice.sound_enabled, &notice.sound_path);
+        self.popups.borrow_mut().push(PopupSlot {
+            id,
+            window: popup,
+            _timers: timers,
+        });
+    }
+
+    /// 同时到期的第 6 条起进收件箱弹窗：逐条签收，签一条少一条，签完自动收起。
+    /// 收件箱不做稍后提醒——这些条目已被记为「已触发」，要重新安排时间去主窗口编辑。
+    fn open_inbox_popup(self: &Rc<Self>, rest: Vec<Notice>) {
+        if rest.is_empty() {
+            return;
+        }
+        let rows: Vec<InboxRow> = rest
+            .iter()
+            .map(|notice| InboxRow {
+                id: notice.id.clone().into(),
+                title: notice.title.clone().into(),
+                when_text: notice.when_text.clone().into(),
+                tag_color: tag_color_of(&notice.tag),
+                urgent: notice.urgent,
+            })
+            .collect();
+        let model = Rc::new(VecModel::from(rows));
+        let (logical_w, logical_h) = (POPUP_WIDTH, POPUP_HEIGHT_INBOX);
+        let screen_mode = self.popup_screen.get();
+        let remembered = self.popup_screen_anchor.get();
+        let index = self.popups.borrow().len() as u32;
+        let prepared = self.ui.upgrade().and_then(|ui| {
+            compute_popup_placement(
+                ui.window(),
+                index,
+                logical_w,
+                logical_h,
+                true,
+                screen_mode,
+                remembered,
+            )
+        });
+        if let Some((x, y, _, _, _)) = prepared {
+            PENDING_POPUP_POS.with(|slot| slot.set(Some((x, y))));
+        }
+        let popup = match PopupWindow::new() {
+            Ok(popup) => popup,
+            Err(error) => {
+                PENDING_POPUP_POS.with(|slot| slot.set(None));
+                self.log
+                    .log("ERROR", &format!("无法创建收件箱弹窗：{error}"));
+                return;
+            }
+        };
+        let id = self.popup_seq.get();
+        self.popup_seq.set(id + 1);
+        let index = self.popups.borrow().len() as u32;
+        let stack = i32::try_from(self.popups.borrow().len()).unwrap_or(0) + 1;
+        popup.set_ui_font(ui_font().into());
+        popup.set_window_title("同时到期".into());
+        popup.set_kicker("同时到期".into());
+        popup.set_when_text("这些提醒已记为已触发".into());
+        popup.set_heading(format!("还有 {} 条提醒同时到期", rest.len()).into());
+        popup.set_priority_kind("normal".into());
+        popup.set_stack_count(stack);
+        popup.set_inbox_rows(ModelRc::from(model.clone()));
+        for slot in self.popups.borrow().iter() {
+            slot.window.set_stack_count(stack);
+        }
+
+        // 标题栏的 × ：不签收直接收起（这些条目保持「已触发」状态，和普通弹窗一致）。
+        let popups = self.popups.clone();
+        popup.on_dismiss({
+            let popups = popups.clone();
+            move || dismiss_popup(&popups, id, true)
+        });
+        // 逐条签收：空 id 是没有落库的立即弹窗，只从列表移除不写确认状态。
+        let session_for_ack = self.clone();
+        let model_for_ack = model.clone();
+        let popups_for_ack = popups.clone();
+        popup.on_inbox_ack(move |row_id| {
+            let row_id = row_id.to_string();
+            if !row_id.is_empty() {
+                session_for_ack.acknowledge(&row_id);
+            }
+            let position = (0..model_for_ack.row_count()).find(|index| {
+                model_for_ack
+                    .row_data(*index)
+                    .is_some_and(|row| row.id == row_id)
+            });
+            if let Some(position) = position {
+                model_for_ack.remove(position);
+            }
+            if model_for_ack.row_count() == 0 {
+                dismiss_popup(&popups_for_ack, id, true);
+            }
+        });
+        // 全部签收：Enter / Esc / 底栏主按钮都走这里。
+        let session_for_all = self.clone();
+        let model_for_all = model.clone();
+        let popups_for_all = popups.clone();
+        popup.on_inbox_ack_all(move || {
+            for index in 0..model_for_all.row_count() {
+                if let Some(row) = model_for_all.row_data(index) {
+                    if !row.id.is_empty() {
+                        session_for_all.acknowledge(&row.id);
+                    }
+                }
+            }
+            model_for_all.set_vec(Vec::new());
+            dismiss_popup(&popups_for_all, id, true);
+        });
+        let session = self.clone();
+        popup.on_open_main(move || session.open_reminder(""));
+        popup.window().on_close_requested({
+            let popups = popups.clone();
+            move || {
+                dismiss_popup(&popups, id, false);
+                slint::CloseRequestResponse::HideWindow
+            }
+        });
+
+        if let Err(error) = popup.show() {
+            self.log
+                .log("ERROR", &format!("无法显示收件箱弹窗：{error}"));
+            return;
+        }
+        place_window(
+            popup.window(),
+            Placement {
+                stack: index,
+                logical_w,
+                logical_h,
+                on_top: true,
+                prefer_cursor: true,
+                screen_mode,
+                remembered,
+            },
+        );
+        self.remember_popup_screen(popup.window());
+        pin_popup(popup.window());
+        let weak = popup.as_weak();
+        let mut timers = Vec::new();
+        for delay in [80u64, 280] {
+            let timer = slint::Timer::default();
+            let weak = weak.clone();
+            timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(delay),
+                move || {
+                    if let Some(popup) = weak.upgrade() {
+                        place_window(
+                            popup.window(),
+                            Placement {
+                                stack: index,
+                                logical_w,
+                                logical_h,
+                                on_top: true,
+                                prefer_cursor: true,
+                                screen_mode,
+                                remembered,
+                            },
+                        );
+                        pin_popup(popup.window());
+                    }
+                },
+            );
+            timers.push(timer);
+        }
+        self.log
+            .log("INFO", &format!("同时到期 {} 条进入收件箱弹窗", rest.len()));
         self.popups.borrow_mut().push(PopupSlot {
             id,
             window: popup,
@@ -6503,6 +6676,48 @@ mod instant_popup_fields {
         );
     }
 
+    /// 收件箱模型：签一条少一条、签完清空，紧急与标签色要原样带到行上。
+    #[test]
+    fn inbox_rows_shrink_as_each_is_acknowledged() {
+        i_slint_backend_testing::init_no_event_loop();
+        let popup = PopupWindow::new().expect("弹窗应能构造");
+        let model = Rc::new(VecModel::from(vec![
+            InboxRow {
+                id: "a".into(),
+                title: "第一个".into(),
+                when_text: "今天 09:00".into(),
+                tag_color: slint::Color::from_rgb_u8(0x17, 0x5C, 0xD3),
+                urgent: false,
+            },
+            InboxRow {
+                id: "b".into(),
+                title: "第二个".into(),
+                when_text: "今天 09:05".into(),
+                tag_color: slint::Color::from_argb_u8(0, 0, 0, 0),
+                urgent: true,
+            },
+        ]));
+        popup.set_inbox_rows(ModelRc::from(model.clone()));
+        assert_eq!(popup.get_inbox_rows().row_count(), 2);
+
+        model.remove(0);
+        assert_eq!(popup.get_inbox_rows().row_count(), 1, "签掉一条应少一条");
+        let left = popup
+            .get_inbox_rows()
+            .row_data(0)
+            .expect("签完一条后应还有一行");
+        assert_eq!(left.id, "b");
+        assert!(left.urgent, "紧急标记要带到行上");
+        assert_eq!(
+            left.tag_color,
+            slint::Color::from_argb_u8(0, 0, 0, 0),
+            "没有标签的行给透明色，界面不画色条"
+        );
+
+        model.set_vec(Vec::new());
+        assert_eq!(popup.get_inbox_rows().row_count(), 0, "全部签完应清空");
+    }
+
     /// 弹窗高度常量必须和 popup.slint 里的窗口高度一致：
     /// 弹窗是在显示之前就按这些常量算好位置的，差一点就会落在错的地方。
     #[test]
@@ -6512,6 +6727,7 @@ mod instant_popup_fields {
         for (value, label) in [
             (POPUP_HEIGHT, "正常高度"),
             (POPUP_HEIGHT_BLOCKED, "次数用完的高度"),
+            (POPUP_HEIGHT_INBOX, "收件箱高度"),
         ] {
             assert!(
                 text.contains(&format!("{value}px")),

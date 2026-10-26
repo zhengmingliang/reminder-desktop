@@ -5,6 +5,15 @@ import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Btn, Field, NamedIcon } from "widgets.slint";
 
+// 收件箱里的一行：一条同时到期的提醒，等用户逐条签收。
+export struct InboxRow {
+    id: string,
+    title: string,
+    when-text: string,
+    tag-color: color,
+    urgent: bool,
+}
+
 // 稍后提醒 chip：40 高、圆角 6，右上角数字键帽。
 component SnoozeChip inherits Rectangle {
     in property <string> label;
@@ -49,11 +58,11 @@ export component PopupWindow inherits Window {
     no-frame: true;
     always-on-top: true;
     width: 440px;
-    // 稍后区块多了自定义输入行，默认高度相应加高；
+    // 收件箱模式要装下逐条列表；稍后区块多了自定义输入行，默认高度相应加高；
     // 推荐时刻下面还有一行「计算依据」，再留一截给它（依据最长能折两行）。
     // 次数用完时那块收成一行提示，内容不需要原来那么高，窗口跟着矮一截，
     // 否则底部会留一块空白。
-    height: root.snooze-blocked ? 400px : 604px;
+    height: root.inbox-rows.length > 0 ? 520px : root.snooze-blocked ? 400px : 604px;
     background: Theme.surface;
     default-font-family: root.ui-font;
 
@@ -89,6 +98,9 @@ export component PopupWindow inherits Window {
     // 不再写死「明早 9:00」——下午收到提醒时那是个隔了十几个小时的怪值。
     in-out property <string> next-time-label: "稍后提醒";
     in-out property <string> next-time-basis: "";
+    // 收件箱模式：超过 5 条同时到期时，第 6 条起列在这里逐条签收。
+    // 列表非空时整个窗口切到收件箱布局：没有正文框和稍后区块，底栏主按钮变「全部知道了」。
+    in-out property <[InboxRow]> inbox-rows: [];
 
     callback dismiss();
     callback open-main();
@@ -99,6 +111,9 @@ export component PopupWindow inherits Window {
     // 执行附加动作。
     callback run-action();
     callback show-next();
+    // 收件箱：签收一条（按 id）或全部签收。
+    callback inbox-ack(string);
+    callback inbox-ack-all();
 
     // 自动化测试用：没有窗口管理器时显式把键盘焦点交给弹窗。
     public function take-key-focus() {
@@ -109,6 +124,14 @@ export component PopupWindow inherits Window {
         width: 100%;
         height: 100%;
         key-pressed(event) => {
+            if (root.inbox-rows.length > 0) {
+                // 收件箱：Enter 与 Esc 都是「全部知道了」；数字键没有意义。
+                if (event.text == Key.Return || event.text == Key.Escape) {
+                    root.inbox-ack-all();
+                    return accept;
+                }
+                return reject;
+            }
             if (root.snooze-blocked) {
                 if (event.text == Key.Return) { root.dismiss(); return accept; }
                 if (event.text == Key.Escape) { root.dismiss(); return accept; }
@@ -303,7 +326,93 @@ export component PopupWindow inherits Window {
                         }
                     }
 
-                    if root.tag-text != "" : HorizontalLayout {
+                    // 收件箱列表：逐条签收，签一条少一条，全部签完窗口自动收起。
+                    if root.inbox-rows.length > 0 : Rectangle {
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        background: Theme.sub;
+                        vertical-stretch: 1;
+                        min-height: 120px;
+                        ScrollView {
+                            VerticalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                spacing: 4px;
+                                for row in root.inbox-rows : Rectangle {
+                                    height: 46px;
+                                    border-radius: 6px;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    background: Theme.surface;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 8px;
+                                        spacing: 10px;
+                                        // 标签色条；没有标签就不画（Rust 侧给透明色）。
+                                        if row.tag-color != #00000000 : Rectangle {
+                                            width: 3px;
+                                            height: 100%;
+                                            background: row.tag-color;
+                                            horizontal-stretch: 0;
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            alignment: center;
+                                            spacing: 0px;
+                                            Text {
+                                                text: row.title;
+                                                font-size: 13px;
+                                                font-weight: 600;
+                                                color: row.urgent ? Theme.prio-urgent : Theme.text;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: row.when-text;
+                                                font-size: 11px;
+                                                color: Theme.text3;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        // 这一条的「知道了」：点了就签收，行从列表里消失。
+                                        Rectangle {
+                                            height: 100%;
+                                            horizontal-stretch: 0;
+                                            width: row-ack-btn.preferred-width;
+                                            row-ack-btn := Rectangle {
+                                                y: (parent.height - self.height) / 2;
+                                                height: 26px;
+                                                border-radius: 6px;
+                                                border-width: 1px;
+                                                border-color: row-ack-area.has-hover ? Theme.pri-text : Theme.line2;
+                                                background: row-ack-area.has-hover ? Theme.pri-tint : Theme.surface;
+                                                HorizontalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    alignment: center;
+                                                    Text {
+                                                        text: "知道了";
+                                                        font-size: 12px;
+                                                        font-weight: 500;
+                                                        color: Theme.pri-text;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                row-ack-area := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.inbox-ack(row.id); }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.inbox-rows.length == 0 && root.tag-text != "" : HorizontalLayout {
                         height: 18px;
                         spacing: 6px;
                         alignment: start;
@@ -326,7 +435,7 @@ export component PopupWindow inherits Window {
                     // 正文框：高度按文本测量自适应（padding 上下各 12 → +24px），
                     // 最矮 44px 保证空正文时也有形；超高部分在框内滚动，
                     // 上限保证标题栏/稍后提醒/底栏在 540px 窗口里不被挤出屏幕。
-                    Rectangle {
+                    if root.inbox-rows.length == 0 : Rectangle {
                         border-radius: 8px;
                         border-width: 1px;
                         border-color: Theme.line;
@@ -358,21 +467,21 @@ export component PopupWindow inherits Window {
                         }
                     }
 
-                    if root.action-text != "" : Text {
+                    if root.inbox-rows.length == 0 && root.action-text != "" : Text {
                         text: root.action-text;
                         font-size: 12px;
                         color: Theme.pri-text;
                         wrap: word-wrap;
                     }
 
-                    if root.note != "" : Text {
+                    if root.inbox-rows.length == 0 && root.note != "" : Text {
                         text: root.note;
                         font-size: 12px;
                         color: Theme.text3;
                         wrap: word-wrap;
                     }
 
-                    if root.repeat-minutes > 0 : Text {
+                    if root.inbox-rows.length == 0 && root.repeat-minutes > 0 : Text {
                         text: "没处理的话，" + root.repeat-minutes + " 分钟后会再响一次";
                         font-size: 12px;
                         color: Theme.text3;
@@ -380,7 +489,7 @@ export component PopupWindow inherits Window {
                     }
 
                     // 稍后次数用完：整块换成一句说明，只留「知道了」。
-                    if root.snooze-blocked : Rectangle {
+                    if root.inbox-rows.length == 0 && root.snooze-blocked : Rectangle {
                         height: 44px;
                         border-radius: 8px;
                         border-width: 1px;
@@ -399,7 +508,7 @@ export component PopupWindow inherits Window {
                         }
                     }
 
-                    if !root.snooze-blocked : VerticalLayout {
+                    if root.inbox-rows.length == 0 && !root.snooze-blocked : VerticalLayout {
                         spacing: 8px;
                         HorizontalLayout {
                             height: 18px;
@@ -676,7 +785,7 @@ export component PopupWindow inherits Window {
                                     padding-right: 20px;
                                     spacing: 10px;
                                     Text {
-                                        text: "知道了";
+                                        text: root.inbox-rows.length > 0 ? "全部知道了" : "知道了";
                                         font-size: 14px;
                                         font-weight: 600;
                                         color: Theme.on-pri;
@@ -694,7 +803,13 @@ export component PopupWindow inherits Window {
                                 }
                                 done-area := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.dismiss(); }
+                                    clicked => {
+                                        if (root.inbox-rows.length > 0) {
+                                            root.inbox-ack-all();
+                                        } else {
+                                            root.dismiss();
+                                        }
+                                    }
                                 }
                             }
                         }
