@@ -263,32 +263,133 @@ impl BackupClock {
     }
 }
 
+/// 调度线程的心跳：每个 tick 拨一次。看门狗据此判断调度是不是停了。
+#[derive(Default)]
+pub struct Heartbeat {
+    last: Mutex<Option<Instant>>,
+}
+
+impl Heartbeat {
+    pub fn beat(&self) {
+        let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
+        *last = Some(Instant::now());
+    }
+
+    /// 超过 threshold 没有心跳。调度线程空闲时最多 5 秒醒一次，
+    /// 触发保存这类重活也远用不了两分钟——到点仍无心跳就是真的停了。
+    pub fn stale_for(&self, threshold: Duration) -> bool {
+        match *self.last.lock().unwrap_or_else(|error| error.into_inner()) {
+            Some(at) => at.elapsed() >= threshold,
+            None => true,
+        }
+    }
+}
+
+/// 心跳停了多久算「调度停了」。给 2 分钟：正常 tick 间隔 ≤5 秒，留足余量。
+const WATCHDOG_THRESHOLD: Duration = Duration::from_secs(120);
+/// 看门狗的巡查间隔。
+const WATCHDOG_INTERVAL: Duration = Duration::from_secs(30);
+
 pub fn spawn_scheduler(
     store: Arc<Mutex<Store>>,
     wake: Wake,
     tx: mpsc::Sender<Vec<Notice>>,
     log: Arc<Logger>,
     backup_clock: Arc<BackupClock>,
+    heartbeat: Arc<Heartbeat>,
+) {
+    spawn_watchdog(
+        store.clone(),
+        wake.clone(),
+        tx.clone(),
+        log.clone(),
+        backup_clock.clone(),
+        heartbeat.clone(),
+    );
+    spawn_scheduler_thread(store, wake, tx, log, backup_clock, heartbeat);
+}
+
+fn spawn_scheduler_thread(
+    store: Arc<Mutex<Store>>,
+    wake: Wake,
+    tx: mpsc::Sender<Vec<Notice>>,
+    log: Arc<Logger>,
+    backup_clock: Arc<BackupClock>,
+    heartbeat: Arc<Heartbeat>,
 ) {
     let _ = thread::Builder::new()
         .name("reminder-scheduler".into())
-        .spawn(move || loop {
-            let tick_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                dispatch_due(&store, &tx, &log);
-            }));
-            if tick_result.is_err() {
-                log.log("ERROR", "调度线程发生异常，已恢复并继续");
+        .spawn(move || scheduler_loop(store, wake, tx, log, backup_clock, heartbeat));
+}
+
+/// 看门狗：盯调度心跳。Rust 不能强杀线程，卡死的旧调度线程杀不掉——
+/// 能做的是把这件事如实记进日志，并补一条新的调度线程；
+/// 旧线程若只是卡住（还占着存储锁），新线程会在锁上等，不会双开弹窗。
+/// 每次停摆只补一条，等心跳恢复后如果再次停摆才再补，避免无限堆线程。
+fn spawn_watchdog(
+    store: Arc<Mutex<Store>>,
+    wake: Wake,
+    tx: mpsc::Sender<Vec<Notice>>,
+    log: Arc<Logger>,
+    backup_clock: Arc<BackupClock>,
+    heartbeat: Arc<Heartbeat>,
+) {
+    let _ = thread::Builder::new()
+        .name("reminder-watchdog".into())
+        .spawn(move || {
+            let mut replaced = false;
+            loop {
+                thread::sleep(WATCHDOG_INTERVAL);
+                if !heartbeat.stale_for(WATCHDOG_THRESHOLD) {
+                    replaced = false;
+                    continue;
+                }
+                if replaced {
+                    continue;
+                }
+                replaced = true;
+                log.log(
+                    "ERROR",
+                    "调度线程超过 2 分钟没有心跳，已补一条新的调度线程；若持续出现请看日志定位卡死原因",
+                );
+                spawn_scheduler_thread(
+                    store.clone(),
+                    wake.clone(),
+                    tx.clone(),
+                    log.clone(),
+                    backup_clock.clone(),
+                    heartbeat.clone(),
+                );
             }
-            let backup_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                maybe_backup(&store, &backup_clock, &log);
-            }));
-            if backup_result.is_err() {
-                log.log("ERROR", "定时备份发生异常，已恢复并继续");
-            }
-            let wait = wait_for(&store);
-            let guard = wake.0.lock().unwrap_or_else(|error| error.into_inner());
-            let _ = wake.1.wait_timeout(guard, wait);
         });
+}
+
+fn scheduler_loop(
+    store: Arc<Mutex<Store>>,
+    wake: Wake,
+    tx: mpsc::Sender<Vec<Notice>>,
+    log: Arc<Logger>,
+    backup_clock: Arc<BackupClock>,
+    heartbeat: Arc<Heartbeat>,
+) {
+    loop {
+        let tick_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            dispatch_due(&store, &tx, &log);
+        }));
+        if tick_result.is_err() {
+            log.log("ERROR", "调度线程发生异常，已恢复并继续");
+        }
+        let backup_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            maybe_backup(&store, &backup_clock, &log);
+        }));
+        if backup_result.is_err() {
+            log.log("ERROR", "定时备份发生异常，已恢复并继续");
+        }
+        heartbeat.beat();
+        let wait = wait_for(&store);
+        let guard = wake.0.lock().unwrap_or_else(|error| error.into_inner());
+        let _ = wake.1.wait_timeout(guard, wait);
+    }
 }
 
 /// 到点就备份一次。先记时再动手：备份失败也有一个间隔的退避，
@@ -538,6 +639,22 @@ mod tests {
         assert!(!clock.due(), "刚备份完不应立刻又到点");
         clock.set_interval(0);
         assert!(!clock.due(), "间隔改回 0 后应关闭");
+    }
+
+    /// 心跳：拨过就不算停摆，拨过的时间拨回阈值之前才算停摆。
+    #[test]
+    fn heartbeat_stale_only_after_threshold() {
+        let heartbeat = Heartbeat::default();
+        assert!(heartbeat.stale_for(WATCHDOG_THRESHOLD), "从没跳过即停摆");
+        heartbeat.beat();
+        assert!(!heartbeat.stale_for(WATCHDOG_THRESHOLD));
+        // 把上次心跳拨回 3 分钟前：超过 2 分钟阈值。
+        *heartbeat.last.lock().unwrap() = Some(Instant::now() - Duration::from_secs(180));
+        assert!(heartbeat.stale_for(WATCHDOG_THRESHOLD));
+        assert!(
+            !heartbeat.stale_for(Duration::from_secs(300)),
+            "阈值放宽到 5 分钟就不算停摆"
+        );
     }
 
     /// 到点时 maybe_backup 真的会写一份备份并重新计时；没到点时不动。

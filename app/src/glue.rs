@@ -584,6 +584,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         notice_tx,
         log.clone(),
         session.backup_clock.clone(),
+        Arc::new(runtime::Heartbeat::default()),
     );
 
     let smoke_timer = slint::Timer::default();
