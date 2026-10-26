@@ -68,9 +68,7 @@ pub fn dispatch(title: &str, body: &str) -> Result<Dispatch, String> {
 
 /// 消息通知模块的可执行文件。`REMINDER_NOTIFY_BRIDGE=0` 时关闭路由。
 pub fn bridge_program() -> Option<PathBuf> {
-    if std::env::var("REMINDER_NOTIFY_BRIDGE")
-        .is_ok_and(|value| value == "0" || value == "off")
-    {
+    if std::env::var("REMINDER_NOTIFY_BRIDGE").is_ok_and(|value| value == "0" || value == "off") {
         return None;
     }
     if let Some(configured) = std::env::var_os("ALIANGA_NOTIFY_BIN") {
@@ -78,10 +76,7 @@ pub fn bridge_program() -> Option<PathBuf> {
         if path.is_file() {
             return Some(path);
         }
-        eprintln!(
-            "ALIANGA_NOTIFY_BIN 指向的文件不存在：{}",
-            path.display()
-        );
+        eprintln!("ALIANGA_NOTIFY_BIN 指向的文件不存在：{}", path.display());
         return None;
     }
     if let Some(path) = home_bin() {
@@ -150,10 +145,7 @@ fn forward(bin: &Path, title: &str, body: &str) -> bool {
             if let Some(mut pipe) = child.stderr.take() {
                 let _ = Read::read_to_string(&mut pipe, &mut stderr);
             }
-            eprintln!(
-                "消息通知模块退出码 {other:?}：{}",
-                stderr.trim()
-            );
+            eprintln!("消息通知模块退出码 {other:?}：{}", stderr.trim());
             false
         }
     }
@@ -327,7 +319,9 @@ mod tests {
         assert_eq!(args[2], "开会");
         assert!(args.iter().any(|arg| arg == "--all"));
         assert!(args.iter().any(|arg| arg == "--local"));
-        assert!(args.windows(2).any(|pair| pair[0] == "--source" && pair[1] == "reminder-desktop"));
+        assert!(args
+            .windows(2)
+            .any(|pair| pair[0] == "--source" && pair[1] == "reminder-desktop"));
     }
 
     #[test]
@@ -347,10 +341,7 @@ mod tests {
         let _guard = ENV_LOCK.lock().unwrap();
         let saved_bridge = std::env::var("REMINDER_NOTIFY_BRIDGE").ok();
         let saved_bin = std::env::var("ALIANGA_NOTIFY_BIN").ok();
-        let path = std::env::temp_dir().join(format!(
-            "alianga-notify-test-{}",
-            std::process::id()
-        ));
+        let path = std::env::temp_dir().join(format!("alianga-notify-test-{}", std::process::id()));
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
         {
