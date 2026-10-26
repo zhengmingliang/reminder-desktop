@@ -26,6 +26,7 @@
 | 两种排列：按状态分组 / 按时间分档 | `Settings::sort_mode`、`glue::group_key` |
 | 多选（Ctrl 点选、Shift 范围选）、批量移入回收站 | `app/ui/main-window.slint` → `glue.rs` 选中集合 |
 | 回收站与保留期 | `Reminder::deleted_at_ms`、`Store::restore_deleted/purge_trash`、`Settings::trash_keep_days` |
+| 批量移入回收站的撤销横幅（v1.2，撤销栈一层） | `glue::show_undo_banner/undo_trash` |
 | 搜索标题、正文、标签、Cron 表达式 | `glue::contains_query` |
 
 ### 通知策略

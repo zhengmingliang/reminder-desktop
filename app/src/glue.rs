@@ -29,6 +29,24 @@ use crate::xembed_tray::{self, TrayCommand};
 
 slint::include_modules!();
 
+/// 批量移入回收站后等撤销的一批条目；None 表示当前没有可撤销的批次。
+/// 撤销栈只留一层：新的删除会顶掉上一次。
+struct PendingUndo {
+    ids: Vec<String>,
+    /// 这批移入回收站时打的时间戳；恢复时只还原仍是这一批的条目，
+    /// 防止期间用户又手动恢复了某条再撤销时把它重新塞回收站。
+    deleted_at_ms: i64,
+    /// 到点自动收起横幅；横幅被点掉或被新一批替换时随本体一起销毁。
+    _timer: slint::Timer,
+}
+
+thread_local! {
+    static PENDING_UNDO: RefCell<Option<PendingUndo>> = const { RefCell::new(None) };
+}
+
+/// 撤销横幅停留多久。
+const UNDO_BANNER_MS: u64 = 10_000;
+
 thread_local! {
     /// 「下一个创建出来的窗口是托盘菜单，要按弹出式无框窗口建」。
     ///
@@ -939,6 +957,10 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
         let session = session.clone();
         move |cap| session.set_reminder_cap(cap)
     });
+    ui.on_undo_trash({
+        let session = session.clone();
+        move || session.undo_trash()
+    });
     ui.on_backup_dir_pick({
         let session = session.clone();
         move || session.open_backup_dir_browser()
@@ -1670,6 +1692,73 @@ impl Session {
         self.exit_multi();
         self.refresh_list();
         self.toast(&format!("已移入回收站（{deleted} 条）"));
+        self.show_undo_banner(ids.to_vec(), now_ms, deleted);
+    }
+
+    /// 批量移入回收站后给一条可撤销的横幅：点「撤销」整批恢复，
+    /// 10 秒不点自动收起。新的删除会顶掉上一次（撤销栈只留一层）。
+    /// 横幅是临时的，不持久化；程序退出后这批就只能在回收站里手动恢复。
+    fn show_undo_banner(&self, ids: Vec<String>, deleted_at_ms: i64, deleted: usize) {
+        if deleted == 0 {
+            return;
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_undo_count(deleted as i32);
+        }
+        let timer = slint::Timer::default();
+        let ui = self.ui.clone();
+        timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(UNDO_BANNER_MS),
+            move || {
+                // 只清名单不销毁本体：定时器可能正在自己的回调里，不在这里 drop 它。
+                PENDING_UNDO.with(|slot| {
+                    if let Some(batch) = slot.borrow_mut().as_mut() {
+                        batch.ids.clear();
+                    }
+                });
+                if let Some(ui) = ui.upgrade() {
+                    ui.set_undo_count(0);
+                }
+            },
+        );
+        PENDING_UNDO.with(|slot| {
+            *slot.borrow_mut() = Some(PendingUndo {
+                ids,
+                deleted_at_ms,
+                _timer: timer,
+            });
+        });
+    }
+
+    /// 撤销横幅上的「撤销」：把这一批条目从回收站恢复出来。
+    fn undo_trash(&self) {
+        let Some(batch) = PENDING_UNDO.with(|slot| slot.borrow_mut().take()) else {
+            return;
+        };
+        let mut store = lock_store(&self.store);
+        if let Some(reason) = store.persist_block_reason().map(str::to_string) {
+            drop(store);
+            self.toast(&reason);
+            return;
+        }
+        let restored = restore_deleted_batch(&mut store.reminders, &batch.ids, batch.deleted_at_ms);
+        let result = if restored > 0 { store.save() } else { Ok(()) };
+        drop(store);
+        if let Err(error) = result {
+            self.toast(&error);
+            return;
+        }
+        if restored > 0 {
+            runtime::poke(&self.wake);
+            self.log
+                .log("INFO", &format!("撤销移入回收站，恢复 {restored} 条提醒"));
+        }
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_undo_count(0);
+        }
+        self.refresh_list();
+        self.toast(&format!("已撤销，恢复 {restored} 条提醒"));
     }
 
     /// 切换列表排列方式。分组标识跟着变，原来按某个分组筛选的条件先清掉，
@@ -5285,6 +5374,21 @@ fn inbox_summary_notice(model: &VecModel<InboxRow>) -> Option<Notice> {
     })
 }
 
+/// 从回收站还原一批条目：只动「删除时间戳仍是这一批」的条目，
+/// 期间被手动恢复过的不动。返回实际恢复的条数。
+fn restore_deleted_batch(reminders: &mut [Reminder], ids: &[String], deleted_at_ms: i64) -> usize {
+    let mut restored = 0usize;
+    for id in ids {
+        if let Some(item) = reminders.iter_mut().find(|item| &item.id == id) {
+            if item.deleted_at_ms == Some(deleted_at_ms) {
+                item.deleted_at_ms = None;
+                restored += 1;
+            }
+        }
+    }
+    restored
+}
+
 fn dismiss_popup(popups: &Rc<RefCell<Vec<PopupSlot>>>, id: u64, hide: bool) {
     let weak = {
         let slots = popups.borrow();
@@ -6777,6 +6881,38 @@ mod instant_popup_fields {
             "要写清计算依据：{}",
             popup.get_next_time_basis()
         );
+    }
+
+    /// 撤销恢复：只还原删除时间戳仍匹配的条目，手动恢复过的不动。
+    #[test]
+    fn restore_deleted_batch_only_touches_matching_entries() {
+        let mut reminders = vec![
+            one_reminder_for_undo("a", Some(111)),
+            one_reminder_for_undo("b", Some(111)),
+            one_reminder_for_undo("c", None),
+        ];
+        let restored = restore_deleted_batch(
+            &mut reminders,
+            &["a".into(), "b".into(), "c".into(), "missing".into()],
+            111,
+        );
+        assert_eq!(restored, 2, "a、b 是这一批应恢复，c 本来就不在回收站");
+        assert_eq!(reminders[0].deleted_at_ms, None);
+        assert_eq!(reminders[1].deleted_at_ms, None);
+        assert_eq!(reminders[2].deleted_at_ms, None);
+        let touched = restore_deleted_batch(&mut reminders, &["a".into()], 111);
+        assert_eq!(touched, 0, "已经恢复过的条目不该再被改");
+    }
+
+    fn one_reminder_for_undo(id: &str, deleted_at_ms: Option<i64>) -> Reminder {
+        let mut draft = Draft::blank();
+        draft.title = "撤销测试".into();
+        draft.minutes = "5".into();
+        let mut reminder =
+            reminder_core::build_reminder(&draft, None, Local::now(), 0).expect("测试提醒应能构造");
+        reminder.id = id.to_string();
+        reminder.deleted_at_ms = deleted_at_ms;
+        reminder
     }
 
     /// 收件箱模型：签一条少一条、签完清空，紧急与标签色要原样带到行上。

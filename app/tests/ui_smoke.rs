@@ -205,3 +205,14 @@ fn tray_menu_height_fits_its_content() {
     );
     assert_eq!(size.width, 264, "宽度仍是设计稿的 264");
 }
+
+/// 撤销横幅的条数属性：Rust 侧写入的批次数能原样读回，横幅据此显示与隐藏。
+#[test]
+fn undo_banner_count_roundtrips() {
+    let ui = main_window();
+    assert_eq!(ui.get_undo_count(), 0, "初始没有可撤销的批次");
+    ui.set_undo_count(3);
+    assert_eq!(ui.get_undo_count(), 3);
+    ui.set_undo_count(0);
+    assert_eq!(ui.get_undo_count(), 0);
+}
