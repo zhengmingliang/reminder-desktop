@@ -8,8 +8,9 @@
 //! 这里用根窗口的视觉把铃铛画进图标，背景取屏幕底边最常见的颜色，也就是面板本身的颜色。
 //! 方块和面板融在一起，露出来的是铃铛。
 
-use std::sync::mpsc::{Receiver, Sender};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -56,22 +57,80 @@ pub struct TrayMenuAnchor {
 }
 
 const ICON: u16 = 22;
+const MIN_ICON: u16 = 16;
+const DOCK_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 注册 XEmbed 托盘图标，返回向托盘线程发消息的发送端（用于更新角标）。
+fn dock_request(icon: u32, tray: u32, opcode: u32) -> ClientMessageEvent {
+    ClientMessageEvent {
+        response_type: CLIENT_MESSAGE_EVENT,
+        format: 32,
+        sequence: 0,
+        window: tray,
+        type_: opcode,
+        data: [x11rb::CURRENT_TIME, 0, icon, 0, 0].into(),
+    }
+}
+
+/// 注册 XEmbed 托盘图标，等待面板接收图标后返回消息发送端。
 pub fn spawn(tx: Sender<TrayCommand>) -> Result<Sender<TrayIconMsg>, String> {
-    let (icon_tx, icon_rx) = std::sync::mpsc::channel::<TrayIconMsg>();
+    let (icon_tx, icon_rx) = mpsc::channel::<TrayIconMsg>();
     if !tray_present() {
         return Err("当前会话没有 XEmbed 系统托盘".into());
     }
-    thread::Builder::new()
+    let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let thread_cancel = cancel.clone();
+    let thread = thread::Builder::new()
         .name("reminder-tray".into())
         .spawn(move || {
-            if let Err(error) = tray_loop(tx, icon_rx) {
+            if let Err(error) = tray_loop(tx, icon_rx, ready_tx, thread_cancel) {
                 eprintln!("托盘图标退出：{error}");
             }
         })
         .map_err(|error| format!("无法启动托盘线程：{error}"))?;
-    Ok(icon_tx)
+    match ready_rx.recv_timeout(DOCK_TIMEOUT) {
+        Ok(Ok(())) => Ok(icon_tx),
+        Ok(Err(error)) => {
+            let _ = thread.join();
+            Err(error)
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            cancel.store(true, Ordering::Release);
+            drop(icon_tx);
+            let _ = thread.join();
+            Err("XEmbed 托盘图标未获得可见尺寸".into())
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            let _ = thread.join();
+            Err("XEmbed 托盘线程在图标停靠前异常退出".into())
+        }
+    }
+}
+
+fn is_icon_reparent(
+    event: &x11rb::protocol::xproto::ReparentNotifyEvent,
+    window: u32,
+    root: u32,
+) -> bool {
+    event.window == window && event.parent != root
+}
+
+fn usable_icon_size(width: u16, height: u16) -> bool {
+    width >= MIN_ICON && height >= MIN_ICON
+}
+
+fn confirm_docked_icon(
+    ready: &mut Option<SyncSender<Result<(), String>>>,
+    docked: bool,
+    configured: bool,
+    width: u16,
+    height: u16,
+) {
+    if docked && configured && usable_icon_size(width, height) {
+        if let Some(ready) = ready.take() {
+            let _ = ready.send(Ok(()));
+        }
+    }
 }
 
 fn tray_present() -> bool {
@@ -93,12 +152,51 @@ fn tray_owner(conn: &RustConnection, screen: usize) -> Result<u32, String> {
     Ok(owner)
 }
 
-fn tray_loop(tx: Sender<TrayCommand>, rx: Receiver<TrayIconMsg>) -> Result<(), String> {
-    let (conn, screen_num) = RustConnection::connect(None).map_err(|error| error.to_string())?;
-    let mut icon = dock(&conn, screen_num)?;
+fn tray_loop(
+    tx: Sender<TrayCommand>,
+    rx: Receiver<TrayIconMsg>,
+    ready: SyncSender<Result<(), String>>,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let (conn, screen_num) = match RustConnection::connect(None) {
+        Ok(connection) => connection,
+        Err(error) => {
+            let error = error.to_string();
+            let _ = ready.send(Err(error.clone()));
+            return Err(error);
+        }
+    };
+    let root = conn.setup().roots[screen_num].root;
+    let mut icon = match dock(&conn, screen_num) {
+        Ok(icon) => icon,
+        Err(error) => {
+            let _ = ready.send(Err(error.clone()));
+            return Err(error);
+        }
+    };
+    let mut ready = Some(ready);
     loop {
+        if cancel.load(Ordering::Acquire) {
+            free_pixmap(&conn, &icon);
+            let _ = conn.destroy_window(icon.window);
+            let _ = conn.flush();
+            return Ok(());
+        }
         // 先处理界面发来的消息（角标开关），再看有没有 X 事件。
-        for msg in rx.try_iter() {
+        loop {
+            let msg = match rx.try_recv() {
+                Ok(msg) => msg,
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    free_pixmap(&conn, &icon);
+                    let _ = conn.destroy_window(icon.window);
+                    let _ = conn.flush();
+                    if let Some(ready) = ready.take() {
+                        let _ = ready.send(Err("XEmbed 托盘启动已取消".into()));
+                    }
+                    return Ok(());
+                }
+            };
             match msg {
                 TrayIconMsg::Badge(on) => {
                     if icon.badge != on {
@@ -115,9 +213,22 @@ fn tray_loop(tx: Sender<TrayCommand>, rx: Receiver<TrayIconMsg>) -> Result<(), S
                 }
             }
         }
-        let Some(event) = conn.poll_for_event().map_err(|error| error.to_string())? else {
-            std::thread::sleep(Duration::from_millis(50));
-            continue;
+        let event = match conn.poll_for_event() {
+            Ok(Some(event)) => event,
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            Err(error) => {
+                let error = error.to_string();
+                free_pixmap(&conn, &icon);
+                let _ = conn.destroy_window(icon.window);
+                let _ = conn.flush();
+                if let Some(ready) = ready.take() {
+                    let _ = ready.send(Err(error.clone()));
+                }
+                return Err(error);
+            }
         };
         match event {
             Event::Expose(expose) if expose.window == icon.window && expose.count == 0 => {
@@ -128,11 +239,29 @@ fn tray_loop(tx: Sender<TrayCommand>, rx: Receiver<TrayIconMsg>) -> Result<(), S
             Event::ConfigureNotify(cfg) if cfg.window == icon.window => {
                 icon.width = cfg.width.max(1);
                 icon.height = cfg.height.max(1);
+                icon.configured = true;
+                confirm_docked_icon(
+                    &mut ready,
+                    icon.docked,
+                    icon.configured,
+                    icon.width,
+                    icon.height,
+                );
                 if let Err(error) = paint(&conn, &mut icon) {
                     eprintln!("托盘图标绘制失败：{error}");
                 }
             }
             Event::ReparentNotify(reparent) if reparent.window == icon.window => {
+                if is_icon_reparent(&reparent, icon.window, root) {
+                    icon.docked = true;
+                }
+                confirm_docked_icon(
+                    &mut ready,
+                    icon.docked,
+                    icon.configured,
+                    icon.width,
+                    icon.height,
+                );
                 if let Err(error) = paint(&conn, &mut icon) {
                     eprintln!("托盘图标绘制失败：{error}");
                 }
@@ -170,8 +299,10 @@ struct IconWindow {
     pixmap: u32,
     pixmap_w: u16,
     pixmap_h: u16,
+    docked: bool,
     width: u16,
     height: u16,
+    configured: bool,
     depth: u8,
     red: u32,
     green: u32,
@@ -261,8 +392,10 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
         pixmap: 0,
         pixmap_w: 0,
         pixmap_h: 0,
+        docked: false,
         width: ICON,
         height: ICON,
+        configured: false,
         depth: visual.depth,
         red: visual.red,
         green: visual.green,
@@ -272,14 +405,7 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
     };
     paint(conn, &mut icon)?;
     let opcode = intern(conn, "_NET_SYSTEM_TRAY_OPCODE")?;
-    let message = ClientMessageEvent {
-        response_type: CLIENT_MESSAGE_EVENT,
-        format: 32,
-        sequence: 0,
-        window: tray,
-        type_: opcode,
-        data: [x11rb::CURRENT_TIME, 0, window, 0, 0].into(),
-    };
+    let message = dock_request(window, tray, opcode);
     checked(conn.send_event(false, tray, EventMask::NO_EVENT, message))?;
     conn.flush().map_err(|error| error.to_string())?;
     Ok(icon)
@@ -801,13 +927,49 @@ fn intern(conn: &RustConnection, name: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        anchor_on_monitor, bell_image, bell_shape, dock, free_pixmap, monitor_scale_milli, paint,
-        tile_shape, tray_menu_origin, TrayMenuAnchor, MENU_H, MENU_W,
+        anchor_on_monitor, bell_image, bell_shape, confirm_docked_icon, dock, dock_request,
+        free_pixmap, is_icon_reparent, monitor_scale_milli, paint, tile_shape, tray_menu_origin,
+        usable_icon_size, TrayMenuAnchor, MENU_H, MENU_W,
     };
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
+    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ReparentNotifyEvent};
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
+
+    #[test]
+    fn dock_request_targets_the_manager_and_carries_the_icon_window() {
+        let message = dock_request(42, 7, 99);
+        assert_eq!(message.window, 7);
+        assert_eq!(message.type_, 99);
+        assert_eq!(message.format, 32);
+        assert_eq!(message.data.as_data32(), [x11rb::CURRENT_TIME, 0, 42, 0, 0]);
+    }
+
+    #[test]
+    fn a_docked_icon_needs_a_visible_allocation_before_ready() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let mut ready = Some(tx);
+        confirm_docked_icon(&mut ready, true, true, 1, 27);
+        assert!(rx.try_recv().is_err());
+        confirm_docked_icon(&mut ready, true, true, 22, 27);
+        assert_eq!(rx.try_recv().unwrap(), Ok(()));
+        assert!(usable_icon_size(16, 16));
+        assert!(!usable_icon_size(15, 27));
+        assert!(!usable_icon_size(22, 1));
+    }
+
+    #[test]
+    fn startup_is_confirmed_only_by_reparenting_our_icon() {
+        let event = ReparentNotifyEvent {
+            window: 42,
+            parent: 7,
+            ..Default::default()
+        };
+        assert!(is_icon_reparent(&event, 42, 1));
+        assert!(!is_icon_reparent(&event, 43, 1));
+        assert!(!is_icon_reparent(&event, 42, 7));
+        assert!(!is_icon_reparent(&ReparentNotifyEvent::default(), 42, 1));
+    }
 
     #[test]
     fn icon_is_a_teal_tile_with_a_white_bell() {
@@ -874,6 +1036,7 @@ mod tests {
         }
         let (conn, screen_num) = RustConnection::connect(None).expect("display");
         let mut icon = dock(&conn, screen_num).expect("dock");
+        let root = conn.setup().roots[screen_num].root;
         let screen_h = conn.setup().roots[screen_num].height_in_pixels;
         let bottom = i16::try_from(screen_h.saturating_sub(160)).unwrap_or(0);
         let start = std::time::Instant::now();
@@ -895,7 +1058,6 @@ mod tests {
                     _ => {}
                 }
             }
-            let root = conn.setup().roots[screen_num].root;
             if let Ok(cookie) = conn.translate_coordinates(icon.window, root, 0, 0) {
                 if let Ok(at) = cookie.reply() {
                     if at.dst_y >= bottom {
@@ -906,7 +1068,6 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
-        let root = conn.setup().roots[screen_num].root;
         let Some((x, y)) = placed else {
             let _ = conn.destroy_window(icon.window);
             let _ = conn.flush();

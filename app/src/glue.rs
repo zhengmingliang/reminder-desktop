@@ -268,7 +268,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
     let (icon_tx, xembed) = if session_kind.xembed_possible() {
         match xembed_tray::spawn(tray_tx) {
             Ok(tx) => {
-                log.log("INFO", "已注册 XEmbed 托盘图标");
+                log.log("INFO", "XEmbed 托盘图标已停靠到面板");
                 (Some(tx), true)
             }
             Err(error) => {
