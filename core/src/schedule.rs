@@ -463,6 +463,16 @@ pub fn is_todo(reminder: &Reminder) -> bool {
     matches!(reminder.schedule, Schedule::Someday { .. })
 }
 
+/// 这次触发有没有被按下「已完成」：完成时间晚于最近触发时间即是本次
+/// （完成必然发生在弹窗出现之后，取严格大于）。
+pub fn completed_this_time(reminder: &Reminder) -> bool {
+    match (reminder.completed_at_ms, reminder.last_fired_at_ms) {
+        (Some(completed), Some(fired)) => completed > fired,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
     let todo = is_todo(reminder);
     let (badge, badge_kind) = if todo {
@@ -474,9 +484,12 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
     } else if reminder.snooze_until_ms.is_some() && reminder.enabled {
         ("稍后", "snooze")
     } else if reminder.status == Status::Fired {
-        // 点过「知道了」的是已完成，直接关掉弹窗的只算已触发。
-        if reminder.acknowledged_at_ms.is_some() {
+        // 三种收场：按过「已完成」的是真完成；只点过「知道了」的是已确认；
+        // 直接关掉弹窗的只算已触发。
+        if completed_this_time(reminder) {
             ("已完成", "done")
+        } else if reminder.acknowledged_at_ms.is_some() {
+            ("已确认", "done")
         } else {
             ("已触发", "fired")
         }
@@ -502,7 +515,11 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
             } else {
                 expression.clone()
             };
-            format!("Cron · {shown}")
+            if reminder.completion_count > 0 {
+                format!("Cron · {shown} · 已完成 {} 次", reminder.completion_count)
+            } else {
+                format!("Cron · {shown}")
+            }
         }
         Schedule::Someday { .. } => "待办".to_string(),
     };
@@ -515,9 +532,15 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
     } else if let Some(until) = reminder.snooze_until_ms.filter(|_| reminder.enabled) {
         format!("稍后 · {}", format_point(millis_to_local(until), now, true))
     } else if reminder.status == Status::Fired {
+        let verb = if completed_this_time(reminder) {
+            "完成于"
+        } else {
+            "已于"
+        };
         match reminder.last_fired_at_ms {
-            Some(ms) => format!("已于 {}", format_point(millis_to_local(ms), now, true)),
-            None => "已触发".to_string(),
+            Some(ms) => format!("{verb} {}", format_point(millis_to_local(ms), now, true)),
+            // 没有 last_fired 时跟着徽标走，别跟「已完成」的徽标唱反调。
+            None => badge.to_string(),
         }
     } else if !reminder.enabled {
         match &reminder.schedule {
@@ -1093,6 +1116,8 @@ mod tests {
             title: "t".into(),
             body: String::new(),
             schedule,
+            completed_at_ms: None,
+            completion_count: 0,
             sound_enabled: true,
             sound_path: None,
             enabled,
@@ -1229,10 +1254,33 @@ mod tests {
 
         item.acknowledged_at_ms = Some(now.timestamp_millis());
         let texts = list_texts(&item, now);
-        assert_eq!(texts.badge, "已完成");
+        assert_eq!(texts.badge, "已确认", "只点「知道了」是已确认，不是已完成");
         assert_eq!(texts.badge_kind, "done");
         assert!(item.acknowledged_on(now));
         assert!(!item.acknowledged_on(fixed(2026, 10, 21, 10, 0, 0)));
+
+        // 按下「已完成」：徽标升为已完成，时间副词跟着变。
+        item.last_fired_at_ms = Some((now - Duration::minutes(1)).timestamp_millis());
+        item.completed_at_ms = Some(now.timestamp_millis());
+        let texts = list_texts(&item, now);
+        assert_eq!(texts.badge, "已完成");
+        assert!(texts.when_text.starts_with("完成于"));
+
+        // 重复提醒的完成次数进摘要行。
+        item.completion_count = 12;
+        item.schedule = Schedule::Cron {
+            expression: "0 9 * * 1-5".into(),
+            end_date_ms: None,
+            max_occurrences: None,
+        };
+        let texts = list_texts(&item, now);
+        assert!(texts.summary.contains("已完成 12 次"), "{}", texts.summary);
+
+        // 下一次触发过后，完成记录退为历史：徽标回到「已确认」，副词变回「已于」。
+        item.last_fired_at_ms = Some(now.timestamp_millis());
+        let texts = list_texts(&item, now);
+        assert_eq!(texts.badge, "已确认");
+        assert!(texts.when_text.starts_with("已于"));
     }
 
     #[test]

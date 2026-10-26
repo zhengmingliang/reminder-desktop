@@ -303,6 +303,17 @@ pub fn format_detail(reminder: &Reminder, now: DateTime<Local>) -> String {
     if !reminder.body.trim().is_empty() {
         out.push_str(&format!("正文：{}\n", reminder.body.trim()));
     }
+    if reminder.completion_count > 0 {
+        let mut line = format!("已完成：{} 次", reminder.completion_count);
+        if let Some(ms) = reminder.completed_at_ms {
+            line.push_str(&format!(
+                "（最近 {}）",
+                millis_to_local(ms).format("%Y-%m-%d %H:%M")
+            ));
+        }
+        out.push_str(&line);
+        out.push('\n');
+    }
     let schedule = match &reminder.schedule {
         Schedule::Delay { minutes, .. } => format!("{minutes} 分钟后"),
         Schedule::At { fire_at_ms } => {

@@ -244,6 +244,13 @@ pub struct Reminder {
     /// 最近一次在弹窗里点「知道了」的时间（毫秒）。用来区分「看过了」和「被关掉」。
     #[serde(default)]
     pub acknowledged_at_ms: Option<i64>,
+    /// 最近一次在弹窗里按下「已完成」的时间（毫秒）。确认只代表看到，
+    /// 完成代表这件事真的做完了；晚于最近触发时间即是本次完成。
+    #[serde(default)]
+    pub completed_at_ms: Option<i64>,
+    /// 累计完成次数：重复提醒每按一次「已完成」加一，是这一条的生命周期统计。
+    #[serde(default)]
+    pub completion_count: u32,
     /// 移入回收站的时间（毫秒）。None 表示还在正常列表里；回收站保留期到后彻底清除。
     #[serde(default)]
     pub deleted_at_ms: Option<i64>,
@@ -470,6 +477,28 @@ mod tests {
         assert_eq!(reminder.priority, Priority::Normal);
         assert_eq!(reminder.to_draft().priority, Priority::Normal);
         assert_eq!(Priority::from_index(99), Priority::Normal, "越界值回到普通");
+    }
+
+    /// 老版本 reminders.json 没有完成字段，读进来应是无完成记录。
+    #[test]
+    fn older_reminder_without_completion_fields_defaults_to_none() {
+        let raw = serde_json::json!({
+            "id": "f",
+            "title": "交周报",
+            "body": "",
+            "schedule": {"kind": "at", "fire_at_ms": 1_800_000_000_000i64},
+            "sound_enabled": true,
+            "sound_path": null,
+            "enabled": true,
+            "status": "pending",
+            "created_at_ms": 0,
+            "updated_at_ms": 0,
+            "last_fired_at_ms": null,
+            "last_occurrence_ms": null
+        });
+        let reminder: Reminder = serde_json::from_value(raw).unwrap();
+        assert_eq!(reminder.completed_at_ms, None);
+        assert_eq!(reminder.completion_count, 0);
     }
 
     /// 老版本 reminders.json 没有 action 字段，读进来应是不做任何动作。

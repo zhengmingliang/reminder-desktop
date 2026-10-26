@@ -3224,6 +3224,21 @@ impl Session {
         self.refresh_list();
     }
 
+    /// 弹窗上按下「已完成」：确认这次触发，并落一条完成记录。
+    /// 即时弹窗没有落库的提醒（id 为空），直接忽略。
+    fn complete_reminder(&self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        let now = Local::now().timestamp_millis();
+        if let Err(error) = lock_store(&self.store).complete(id, now) {
+            self.log.log("WARN", &format!("记录完成状态失败：{error}"));
+            return;
+        }
+        self.log.log("INFO", &format!("标记完成 id={id}"));
+        self.refresh_list();
+    }
+
     /// 用系统文件管理器打开数据目录，方便用户自己取备份或看日志。
     fn open_data_dir(&self) {
         match crate::update::open_in_file_manager(&self.data_dir) {
@@ -4079,6 +4094,14 @@ impl Session {
         popup.on_dismiss(move || {
             session_for_ack.acknowledge(&ack_id);
             dismiss_popup(&dismiss_popups, id, true);
+        });
+        // 「已完成」：确认这次触发并落一条完成记录，弹窗收起。
+        let session_for_complete = self.clone();
+        let complete_id = notice.id.clone();
+        let dismiss_for_complete = self.popups.clone();
+        popup.on_complete(move || {
+            session_for_complete.complete_reminder(&complete_id);
+            dismiss_popup(&dismiss_for_complete, id, true);
         });
         let popups = self.popups.clone();
         let session_for_snooze = self.clone();
@@ -5720,7 +5743,30 @@ fn banner_text(loaded: Option<&Reminder>, draft: &Draft) -> String {
 }
 
 fn history_text(loaded: Option<&Reminder>) -> String {
-    let Some(ms) = loaded.and_then(|item| item.last_fired_at_ms) else {
+    let Some(item) = loaded else {
+        return String::new();
+    };
+    // 完成次数是这条提醒的生命周期统计，比「上次触发」更值得先说。
+    if item.completion_count > 0 {
+        let recent = item
+            .completed_at_ms
+            .map(|ms| format_point(millis_to_local(ms), Local::now(), true))
+            .unwrap_or_else(|| "—".into());
+        let suffix = item
+            .last_fired_at_ms
+            .map(|ms| {
+                format!(
+                    "，上次触发：{}",
+                    format_point(millis_to_local(ms), Local::now(), true)
+                )
+            })
+            .unwrap_or_default();
+        return format!(
+            "已完成 {} 次，最近 {}{}",
+            item.completion_count, recent, suffix
+        );
+    }
+    let Some(ms) = item.last_fired_at_ms else {
         return String::new();
     };
     format!(
@@ -6647,6 +6693,8 @@ fn apply_notice_fields(
     );
     popup.set_custom_minutes(custom_minutes.to_string().into());
     popup.set_custom_error("".into());
+    // 立即弹窗背后没有已存的提醒，没有可完成的对象。
+    popup.set_can_complete(!notice.instant);
     if let Some(action) = &notice.action {
         popup.set_action_label(action.button_label().into());
         popup.set_action_text(
@@ -7144,6 +7192,17 @@ mod instant_popup_fields {
         assert_eq!(popup.get_repeat_minutes(), 5);
         assert_eq!(popup.get_stack_count(), 1);
         assert!(notice.instant);
+        assert!(
+            !popup.get_can_complete(),
+            "立即弹窗背后没有已存的提醒，不该出现「已完成」按钮"
+        );
+
+        // 真实到期弹窗（背后有落库的提醒）：按钮出现。
+        let mut due_notice = instant_notice("构建完成", "流水线已通过", false, 0);
+        due_notice.instant = false;
+        due_notice.id = "real-id".into();
+        apply_notice_fields(&popup, &due_notice, 10, 5, 1);
+        assert!(popup.get_can_complete(), "到期弹窗应有「已完成」按钮");
 
         let again = instant_notice("构建完成", "流水线已通过", true, 0);
         apply_notice_fields(&popup, &again, 10, 5, 1);

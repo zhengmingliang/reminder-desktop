@@ -279,6 +279,9 @@ pub fn build_reminder_with_cap(
         occurrence_count,
         skip_occurrence_ms,
         acknowledged_at_ms,
+        // 完成记录是历史统计：编辑、改时间都不清，重复提醒的次数要一直累加。
+        completed_at_ms: previous.and_then(|item| item.completed_at_ms),
+        completion_count: previous.map(|item| item.completion_count).unwrap_or(0),
         tag: {
             let tag = draft.tag.trim();
             if tag.is_empty() {

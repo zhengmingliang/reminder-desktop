@@ -167,6 +167,21 @@ impl Store {
         self.write_all()
     }
 
+    /// 弹窗上按下「已完成」：这次触发记为已确认，并落一条完成记录。
+    /// 完成次数是生命周期统计，重复提醒每按一次加一；一次性提醒最多也就一次。
+    pub fn complete(&mut self, id: &str, now_ms: i64) -> Result<(), String> {
+        self.ensure_writable()?;
+        let Some(item) = self.reminders.iter_mut().find(|item| item.id == id) else {
+            return Ok(());
+        };
+        if item.acknowledged_at_ms.is_none() {
+            item.acknowledged_at_ms = Some(now_ms);
+        }
+        item.completed_at_ms = Some(now_ms);
+        item.completion_count = item.completion_count.saturating_add(1);
+        self.write_all()
+    }
+
     /// 合并导入：id 已经存在的跳过（不动本机已有数据），回收站里的条目不带进来。
     /// 返回 (新增条数, 跳过条数)。
     pub fn merge_import(
@@ -862,6 +877,33 @@ mod tests {
         assert_eq!(backups.len(), 2);
         assert_ne!(backups[0], saved);
         assert!(read_data(&backups[0]).unwrap().reminders.is_empty());
+    }
+
+    /// 弹窗「已完成」：确认这次触发并累计次数；再按一次继续加。
+    #[test]
+    fn complete_marks_acknowledged_and_counts() {
+        let path = temp_path("complete");
+        let mut store = Store::open(path);
+        store.upsert(one()).unwrap();
+        let id = store.reminders[0].id.clone();
+
+        store.complete(&id, 1_000).unwrap();
+        let item = &store.reminders[0];
+        assert_eq!(item.acknowledged_at_ms, Some(1_000), "完成必然包含确认");
+        assert_eq!(item.completed_at_ms, Some(1_000));
+        assert_eq!(item.completion_count, 1);
+
+        // 先点「知道了」再完成：确认时间保持更早的那次。
+        store.acknowledge(&id, 2_000).unwrap();
+        store.complete(&id, 3_000).unwrap();
+        let item = &store.reminders[0];
+        assert_eq!(item.acknowledged_at_ms, Some(2_000));
+        assert_eq!(item.completed_at_ms, Some(3_000));
+        assert_eq!(item.completion_count, 2, "重复提醒每按一次加一");
+
+        let reloaded = Store::open(temp_path("complete-again"));
+        assert_eq!(reloaded.reminders.len(), 0, "占位：换路径重开是新库");
+        let _ = reloaded;
     }
 
     /// 指定了备份目录后，备份与按天快照都写到那里；`.bak` 仍留在数据文件旁边，

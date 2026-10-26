@@ -101,6 +101,9 @@ export component PopupWindow inherits Window {
     // 收件箱模式：超过 5 条同时到期时，第 6 条起列在这里逐条签收。
     // 列表非空时整个窗口切到收件箱布局：没有正文框和稍后区块，底栏主按钮变「全部知道了」。
     in-out property <[InboxRow]> inbox-rows: [];
+    // 「已完成」按钮：这件事真的做完了（区别于「知道了」只是看到）。
+    // 立即弹窗背后没有已存的提醒，不给这个按钮。
+    in-out property <bool> can-complete: true;
 
     callback dismiss();
     callback open-main();
@@ -114,6 +117,8 @@ export component PopupWindow inherits Window {
     // 收件箱：签收一条（按 id）或全部签收。
     callback inbox-ack(string);
     callback inbox-ack-all();
+    // 「已完成」：确认这次触发，并落一条完成记录（重复提醒累计次数）。
+    callback complete();
 
     // 自动化测试用：没有窗口管理器时显式把键盘焦点交给弹窗。
     public function take-key-focus() {
@@ -135,7 +140,15 @@ export component PopupWindow inherits Window {
             if (root.snooze-blocked) {
                 if (event.text == Key.Return) { root.dismiss(); return accept; }
                 if (event.text == Key.Escape) { root.dismiss(); return accept; }
+                if (root.can-complete && (event.text == "c" || event.text == "C")) {
+                    root.complete();
+                    return accept;
+                }
                 return reject;
+            }
+            if (root.can-complete && (event.text == "c" || event.text == "C")) {
+                root.complete();
+                return accept;
             }
             if (event.text == "1") { root.snooze(5); return accept; }
             if (event.text == "2") { root.snooze(15); return accept; }
@@ -753,8 +766,41 @@ export component PopupWindow inherits Window {
                                         vertical-alignment: center;
                                         horizontal-stretch: 0;
                                     }
+                                }
+                                open-area := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-main(); }
+                                }
+                            }
+                        }
+
+                        // 「已完成」：这件事真的做完了。确认只代表看到，
+                        // 完成会落一条记录，重复提醒按一次加一次次数。
+                        if root.can-complete : Rectangle {
+                            height: 100%;
+                            horizontal-stretch: 0;
+                            width: complete-btn.preferred-width;
+                            complete-btn := Rectangle {
+                                y: (parent.height - self.height) / 2;
+                                height: 34px;
+                                border-radius: 6px;
+                                border-width: 1px;
+                                border-color: complete-area.has-hover ? Theme.ok : Theme.line2;
+                                background: complete-area.has-hover ? Theme.ok-bg : transparent;
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 6px;
                                     Text {
-                                        text: "O";
+                                        text: "已完成";
+                                        font-size: 13px;
+                                        font-weight: 500;
+                                        color: Theme.ok;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+                                    Text {
+                                        text: "C";
                                         font-family: root.mono-font;
                                         font-size: 11px;
                                         color: Theme.text3;
@@ -762,9 +808,9 @@ export component PopupWindow inherits Window {
                                         horizontal-stretch: 0;
                                     }
                                 }
-                                open-area := TouchArea {
+                                complete-area := TouchArea {
                                     mouse-cursor: pointer;
-                                    clicked => { root.open-main(); }
+                                    clicked => { root.complete(); }
                                 }
                             }
                         }
@@ -788,14 +834,6 @@ export component PopupWindow inherits Window {
                                         text: root.inbox-rows.length > 0 ? "全部知道了" : "知道了";
                                         font-size: 14px;
                                         font-weight: 600;
-                                        color: Theme.on-pri;
-                                        vertical-alignment: center;
-                                        horizontal-stretch: 0;
-                                    }
-                                    Text {
-                                        text: "Enter";
-                                        font-family: root.mono-font;
-                                        font-size: 11px;
                                         color: Theme.on-pri;
                                         vertical-alignment: center;
                                         horizontal-stretch: 0;
