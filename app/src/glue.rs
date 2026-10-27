@@ -1261,6 +1261,10 @@ impl Session {
             .into(),
         );
         self.applying.set(false);
+        // 每次把草稿写进表单后重算「未保存」标记：加载、撤销、保存回写都走这里，
+        // 标记因此始终由 Rust 的基线比对决定，不会停在某个过期的手工值上
+        // （以前是界面自己清的，保存失败时也会显示「已保存」）。
+        ui.set_dirty(self.is_dirty());
         self.sync_skip_ui();
         self.refresh_validation();
     }
@@ -1497,6 +1501,10 @@ impl Session {
         *self.baseline.borrow_mut() = draft.clone();
         *self.loaded.borrow_mut() = Some(reminder);
         self.write_draft(&draft);
+        // 写库成功后才清「未保存」：这里用 is_dirty 重新算而不是硬写 false——
+        // 保存会把表单回写成 reminder.to_draft()，理论上已与基线一致；
+        // 若将来某条回写路径漏了字段，界面会照实显示「有未保存的修改」而不是撒谎。
+        ui.set_dirty(self.is_dirty());
         self.refresh_list();
         self.toast("已保存");
         self.log.log("INFO", &format!("保存提醒 id={id}"));

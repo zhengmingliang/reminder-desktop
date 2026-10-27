@@ -30,6 +30,19 @@ fn priority_form_roundtrips_through_the_ui() {
     }
 }
 
+/// 「未保存」标记必须能被 Rust 写入：保存成功与否由 Rust 判定，
+/// 界面自己清这个标记会导致保存失败时仍显示「已保存」。
+#[test]
+fn dirty_flag_is_writable_from_rust() {
+    let ui = main_window();
+    assert!(!ui.get_dirty(), "初始不应是脏的");
+    ui.set_dirty(true);
+    assert!(ui.get_dirty(), "Rust 必须能置脏");
+    // 保存成功后 Rust 会重新置为 false；这里验证这条通路真的通。
+    ui.set_dirty(false);
+    assert!(!ui.get_dirty(), "Rust 必须能清脏");
+}
+
 /// 列表行的行结构必须能携带重要度与标签色，否则行模板里那两个标记永远画不出来。
 #[test]
 fn reminder_row_carries_priority_and_tag() {

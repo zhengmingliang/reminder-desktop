@@ -1025,7 +1025,9 @@ export component MainWindow inherits Window {
     property <int> at-preset-index: -1;
     property <bool> adv-open: false;
     property <bool> custom-cron: false;
-    property <bool> dirty: false;
+    // 「有未保存的修改」标记。由 Rust 写（保存成功后清、加载/撤销后重算），
+    // 界面只负责在编辑控件里置脏——不能自己清，否则保存失败也会显示「已保存」。
+    in-out property <bool> dirty: false;
     // 运行时间预览默认只列前几条，点「展开」才把 10 条全铺开。
     property <int> preview-limit: 5;
 
@@ -3756,17 +3758,19 @@ export component MainWindow inherits Window {
                                             root.revert();
                                         }
                                     }
-                                    Btn {
-                                        primary: true;
-                                        bold: true;
-                                        btn-height: 34px;
-                                        pad-x: 22px;
-                                        label: "保存";
-                                        clicked => {
-                                            root.dirty = false;
-                                            root.save();
+                                        Btn {
+                                            primary: true;
+                                            bold: true;
+                                            btn-height: 34px;
+                                            pad-x: 22px;
+                                            label: "保存";
+                                            clicked => {
+                                                // 不在这里清 dirty：保存可能因为校验、铃声、
+                                                // 只读存储等原因失败，提前清会让状态显示「已保存」
+                                                // 而实际上什么都没写进去。由 Rust 在写库成功后清。
+                                                root.save();
+                                            }
                                         }
-                                    }
                                 }
 
                                 Rectangle {
