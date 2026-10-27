@@ -264,24 +264,61 @@ impl BackupClock {
 }
 
 /// 调度线程的心跳：每个 tick 拨一次。看门狗据此判断调度是不是停了。
+///
+/// 同时带一个「在任世代号」：看门狗补新线程时会把世代号 +1，旧线程醒来后
+/// 发现自己的号过期就自行退出。没有这个号的话，卡在 I/O（而非卡在存储锁上）
+/// 的旧线程一旦恢复，就会和补上来的新线程同时派发——重复弹窗、重复推进触发点。
 #[derive(Default)]
 pub struct Heartbeat {
-    last: Mutex<Option<Instant>>,
+    state: Mutex<HeartbeatState>,
+}
+
+#[derive(Default)]
+struct HeartbeatState {
+    last: Option<Instant>,
+    generation: u64,
 }
 
 impl Heartbeat {
     pub fn beat(&self) {
-        let mut last = self.last.lock().unwrap_or_else(|error| error.into_inner());
-        *last = Some(Instant::now());
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.last = Some(Instant::now());
     }
 
     /// 超过 threshold 没有心跳。调度线程空闲时最多 5 秒醒一次，
     /// 触发保存这类重活也远用不了两分钟——到点仍无心跳就是真的停了。
     pub fn stale_for(&self, threshold: Duration) -> bool {
-        match *self.last.lock().unwrap_or_else(|error| error.into_inner()) {
+        match self
+            .state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .last
+        {
             Some(at) => at.elapsed() >= threshold,
             None => true,
         }
+    }
+
+    /// 补新调度线程：世代号 +1，返回新线程要用的号。
+    pub fn advance_generation(&self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.generation = state.generation.wrapping_add(1);
+        state.generation
+    }
+
+    /// 当前在任的世代号。
+    pub fn generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .generation
+    }
+
+    /// 把上次心跳拨回 ago 之前。只给测试用来模拟停摆，不给生产代码留口子。
+    #[cfg(test)]
+    fn rewind(&self, ago: Duration) {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.last = Some(Instant::now() - ago);
     }
 }
 
@@ -306,7 +343,16 @@ pub fn spawn_scheduler(
         backup_clock.clone(),
         heartbeat.clone(),
     );
-    spawn_scheduler_thread(store, wake, tx, log, backup_clock, heartbeat);
+    // 首条调度线程就是第 0 任，之后由看门狗接管递增。
+    spawn_scheduler_thread(
+        store,
+        wake,
+        tx,
+        log,
+        backup_clock,
+        heartbeat.clone(),
+        heartbeat.generation(),
+    );
 }
 
 fn spawn_scheduler_thread(
@@ -316,10 +362,11 @@ fn spawn_scheduler_thread(
     log: Arc<Logger>,
     backup_clock: Arc<BackupClock>,
     heartbeat: Arc<Heartbeat>,
+    generation: u64,
 ) {
     let _ = thread::Builder::new()
         .name("reminder-scheduler".into())
-        .spawn(move || scheduler_loop(store, wake, tx, log, backup_clock, heartbeat));
+        .spawn(move || scheduler_loop(store, wake, tx, log, backup_clock, heartbeat, generation));
 }
 
 /// 看门狗：盯调度心跳。Rust 不能强杀线程，卡死的旧调度线程杀不掉——
@@ -348,6 +395,8 @@ fn spawn_watchdog(
                     continue;
                 }
                 replaced = true;
+                // 先升世代号再起线程：旧线程若还活着，醒来会发现自己已不在任并退出。
+                let generation = heartbeat.advance_generation();
                 log.log(
                     "ERROR",
                     "调度线程超过 2 分钟没有心跳，已补一条新的调度线程；若持续出现请看日志定位卡死原因",
@@ -359,6 +408,7 @@ fn spawn_watchdog(
                     log.clone(),
                     backup_clock.clone(),
                     heartbeat.clone(),
+                    generation,
                 );
             }
         });
@@ -371,8 +421,14 @@ fn scheduler_loop(
     log: Arc<Logger>,
     backup_clock: Arc<BackupClock>,
     heartbeat: Arc<Heartbeat>,
+    generation: u64,
 ) {
     loop {
+        // 自己已不在任（看门狗补过新的）：立刻退出，避免两个线程同时派发。
+        if heartbeat.generation() != generation {
+            log.log("WARN", "调度线程发现已有新线程接任，自己退出，避免重复弹窗");
+            return;
+        }
         let tick_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             dispatch_due(&store, &tx, &log);
         }));
@@ -585,6 +641,7 @@ fn wait_for(store: &Mutex<Store>) -> Duration {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     /// 退避序列是 1 → 2 → 4 分钟，之后一直封顶在最后一档，不会无限拉长。
@@ -651,11 +708,30 @@ mod tests {
         heartbeat.beat();
         assert!(!heartbeat.stale_for(WATCHDOG_THRESHOLD));
         // 把上次心跳拨回 3 分钟前：超过 2 分钟阈值。
-        *heartbeat.last.lock().unwrap() = Some(Instant::now() - Duration::from_secs(180));
+        heartbeat.rewind(Duration::from_secs(180));
         assert!(heartbeat.stale_for(WATCHDOG_THRESHOLD));
         assert!(
             !heartbeat.stale_for(Duration::from_secs(300)),
             "阈值放宽到 5 分钟就不算停摆"
+        );
+    }
+
+    /// 看门狗补线程时会升世代号：旧线程据此发现自己已不在任并退出，
+    /// 否则卡在 I/O 的旧线程一旦恢复就会和新线程同时派发，弹窗翻倍。
+    #[test]
+    fn scheduler_generation_retires_the_previous_thread() {
+        let heartbeat = Heartbeat::default();
+        let first = heartbeat.generation();
+        assert_eq!(first, 0, "首条调度线程是第 0 任");
+
+        let second = heartbeat.advance_generation();
+        assert_ne!(second, first, "补线程后旧号必须失效");
+        assert_eq!(heartbeat.generation(), second);
+
+        // 旧线程在循环顶部看到的就是这个不等：它会自行退出而不是继续派发。
+        assert!(
+            heartbeat.generation() != first,
+            "拿旧号的线程必须能判断出自己已不在任"
         );
     }
 
