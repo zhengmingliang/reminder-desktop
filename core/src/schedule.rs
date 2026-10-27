@@ -992,9 +992,13 @@ pub fn time_bucket(reminder: &Reminder, now: DateTime<Local>) -> &'static str {
             "fired"
         };
     }
-    let Some(next) = next_wake(std::slice::from_ref(reminder), now) else {
+    // 用 next_occurrence_ms 而不是 next_wake：后者把「提前提醒点」也算进唤醒时间，
+    // 于是同一条明天 9 点的提醒会因为它自己的提前量（提前 10 小时 → 提前点落在今天）
+    // 在「今天」和「明天」两组之间跳。分组要看真实触发点。
+    let Some(next_ms) = next_occurrence_ms(reminder) else {
         return "later";
     };
+    let next = millis_to_local(next_ms);
     match (next.date_naive() - now.date_naive()).num_days() {
         ..=0 => "today",
         1 => "tomorrow",
@@ -1005,7 +1009,7 @@ pub fn time_bucket(reminder: &Reminder, now: DateTime<Local>) -> &'static str {
 
 /// 用每条提醒的最近一次触发时间拼出最近记录，最多 4 条。
 pub fn recent_records(reminders: &[Reminder], now: DateTime<Local>) -> Vec<RecordEntry> {
-    let mut fired: Vec<RecordEntry> = Vec::new();
+    let mut fired: Vec<(i64, RecordEntry)> = Vec::new();
     for reminder in reminders {
         let Some(ms) = reminder.last_fired_at_ms else {
             continue;
@@ -1015,17 +1019,26 @@ pub fn recent_records(reminders: &[Reminder], now: DateTime<Local>) -> Vec<Recor
         } else {
             ("已确认", "ok")
         };
-        fired.push(RecordEntry {
-            time_text: format_point(millis_to_local(ms), now, false),
-            title: reminder.title.clone(),
-            status: status.to_string(),
-            kind: kind.to_string(),
-        });
+        let at = millis_to_local(ms);
+        fired.push((
+            ms,
+            RecordEntry {
+                time_text: format_point(at, now, false),
+                title: reminder.title.clone(),
+                status: status.to_string(),
+                kind: kind.to_string(),
+            },
+        ));
     }
-    fired.sort_by(|left, right| left.time_text.cmp(&right.time_text));
-    fired.reverse();
+    // 按时间戳排，不能按 time_text 排：后者是「今天 09:00」「昨天 22:00」这类
+    // 渲染后的文字，字典序下「昨天…」会排到「今天…」前面，跨天顺序错乱。
+    fired.sort_by(|left, right| right.0.cmp(&left.0));
     fired.truncate(4);
-    fired
+    let mut out = Vec::new();
+    for (_, entry) in fired {
+        out.push(entry);
+    }
+    out
 }
 
 fn local_day_start(now: DateTime<Local>) -> DateTime<Local> {
@@ -1773,6 +1786,66 @@ mod tests {
         assert_eq!(
             next_wake(std::slice::from_ref(&reminder), fire - Duration::minutes(8)),
             Some(fire - Duration::minutes(8))
+        );
+    }
+
+    /// 分组要看真实触发点，不能被「提前提醒」的时间带跑：
+    /// 同一条明天 9 点的提醒，无论提前量多大都该在「明天」组。
+    #[test]
+    fn time_bucket_ignores_the_early_notice_point() {
+        let now = fixed(2026, 10, 20, 12, 0, 0);
+        let tomorrow_9 = Local.with_ymd_and_hms(2026, 10, 21, 9, 0, 0).unwrap();
+        let mut r = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(tomorrow_9),
+            },
+            true,
+            Status::Pending,
+        );
+        for early in [0u32, 10, 600] {
+            r.early_minutes = early;
+            assert_eq!(
+                time_bucket(&r, now),
+                "tomorrow",
+                "提前 {early} 分钟不该改变分组（它是明天 9 点的提醒）"
+            );
+        }
+    }
+
+    /// 最近记录按时间倒序，跨天也要正确：不能拿「今天 09:00」「昨天 22:00」
+    /// 这种渲染后的文字去排字典序。
+    #[test]
+    fn recent_records_orders_across_days_by_timestamp() {
+        use crate::model::Priority;
+        let now = fixed(2026, 10, 20, 12, 0, 0);
+        // 触发时间依次变旧：今天 09:00 > 今天 08:00 > 昨天 22:00
+        let at = |hours_ago: i64| now_ms(now - Duration::hours(hours_ago));
+        let mut items = Vec::new();
+        for (title, hours_ago) in [("今天09", 3i64), ("今天08", 4), ("昨天22", 14)] {
+            let mut it = sample(
+                Schedule::At {
+                    fire_at_ms: at(hours_ago),
+                },
+                true,
+                Status::Fired,
+            );
+            it.title = title.into();
+            it.priority = Priority::Normal;
+            it.last_fired_at_ms = Some(at(hours_ago));
+            items.push(it);
+        }
+        let titles: Vec<String> = recent_records(&items, now)
+            .iter()
+            .map(|entry| entry.title.clone())
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                "今天09".to_string(),
+                "今天08".to_string(),
+                "昨天22".to_string()
+            ],
+            "最近记录必须由新到旧，不能让「昨天」排到「今天」前面"
         );
     }
 
