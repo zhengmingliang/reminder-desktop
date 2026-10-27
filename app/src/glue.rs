@@ -3959,24 +3959,19 @@ impl Session {
                 .log("INFO", &format!("勿扰时段放行紧急提醒 {urgent_count} 条"));
         }
         if quiet && self.dnd_mode.get() == DndMode::Record {
-            // 紧急的先挑出来照常弹，其余的仍只记录。
-            let (urgent, mut recorded): (Vec<Notice>, Vec<Notice>) =
-                notices.into_iter().partition(|notice| notice.urgent);
-            if !urgent.is_empty() {
-                notices = urgent;
-            } else {
-                for notice in &mut recorded {
-                    notice.note = "勿扰时段，只记录未弹出；点「补看」可重新弹出".into();
-                    notice.late = true;
-                    self.log.log(
-                        "INFO",
-                        &format!("勿扰时段只记录 id={} title={}", notice.id, notice.title),
-                    );
-                }
-                self.record_missed(recorded);
+            let (urgent, recorded) = split_record_mode(notices);
+            for notice in &recorded {
+                self.log.log(
+                    "INFO",
+                    &format!("勿扰时段只记录 id={} title={}", notice.id, notice.title),
+                );
+            }
+            self.record_missed(recorded);
+            if urgent.is_empty() {
                 self.refresh_list();
                 return;
             }
+            notices = urgent;
         }
         if quiet {
             // 静音模式下只有非紧急提醒去掉铃声。
@@ -6233,6 +6228,22 @@ fn is_importable(path: &Path) -> bool {
     )
 }
 
+/// 「只记录」模式下把一批通知分成「照常弹」和「只记录」两堆。
+///
+/// 关键是**两条分支都要返回 recorded**：以前只有整批都不紧急时才记录，于是同批次里
+/// 只要掺了一条紧急的，其余非紧急提醒就被丢弃——不弹窗、不进补看、不写日志，
+/// 用户无从知道它们响过，而这类丢通知恰好发生在深夜，最不可观测。
+/// 这里不碰弹窗与列表，纯粹做分类，方便单测钉住这个不变量。
+fn split_record_mode(notices: Vec<Notice>) -> (Vec<Notice>, Vec<Notice>) {
+    let (urgent, mut recorded): (Vec<Notice>, Vec<Notice>) =
+        notices.into_iter().partition(|notice| notice.urgent);
+    for notice in &mut recorded {
+        notice.note = "勿扰时段，只记录未弹出；点「补看」可重新弹出".into();
+        notice.late = true;
+    }
+    (urgent, recorded)
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -7458,6 +7469,56 @@ mod instant_popup_fields {
         // 铃声模式仍只看音频，两种用途不能混。
         assert!(is_audio(Path::new("/tmp/chime.wav")));
         assert!(!is_audio(Path::new("/tmp/reminders.json")));
+    }
+
+    /// 只记录模式下，掺了紧急提醒的那批里，非紧急的也必须被记下来而不是丢掉。
+    #[test]
+    fn record_mode_keeps_non_urgent_notices_even_when_one_is_urgent() {
+        let notice = |id: &str, urgent: bool| Notice {
+            id: id.into(),
+            title: format!("提醒{id}"),
+            body: String::new(),
+            when_text: String::new(),
+            note: String::new(),
+            sound_enabled: false,
+            sound_path: String::new(),
+            snooze: false,
+            snooze_count: 0,
+            kind_label: String::new(),
+            late: false,
+            missed: 0,
+            tag: String::new(),
+            priority_label: String::new(),
+            priority_kind: String::new(),
+            urgent,
+            snooze_left: None,
+            action: None,
+            instant: false,
+        };
+        // 一条紧急 + 两条非紧急：两条非紧急的必须进 recorded。
+        let (urgent, recorded) = split_record_mode(vec![
+            notice("1", false),
+            notice("2", true),
+            notice("3", false),
+        ]);
+        assert_eq!(urgent.len(), 1);
+        assert_eq!(urgent[0].id, "2");
+        assert_eq!(
+            recorded.iter().map(|n| n.id.as_str()).collect::<Vec<_>>(),
+            vec!["1", "3"],
+            "非紧急的不能被紧急的挤掉"
+        );
+        assert!(recorded.iter().all(|n| n.late && !n.note.is_empty()));
+
+        // 全都不紧急：仍然全部记录，一条不弹。
+        let (urgent, recorded) = split_record_mode(vec![notice("1", false), notice("2", false)]);
+        assert!(urgent.is_empty());
+        assert_eq!(recorded.len(), 2);
+
+        // 全都是紧急：照常全弹，不记录。
+        let (urgent, recorded) = split_record_mode(vec![notice("1", true)]);
+        assert_eq!(urgent.len(), 1);
+        assert!(recorded.is_empty());
     }
 
     /// 「今晚 20:00」这类快速档在 20 点之后不能再算成 1 分钟后。
