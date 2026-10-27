@@ -4508,7 +4508,9 @@ impl Session {
         self.remember_popup_screen(popup.window());
         pin_popup(popup.window());
         let weak = popup.as_weak();
-        let mut timers = Vec::new();
+        // 别在这里重新声明 timers：上面那个 Vec 装着延迟兜底定时器，同名遮蔽会让它
+        // 在函数结束时被丢弃，而 slint::Timer 的 Drop 会注销回调——兜底会在武装的
+        // 瞬间失效。重定位定时器必须追加进同一个 Vec，随槽位一起存活。
         for delay in [80u64, 280] {
             let timer = slint::Timer::default();
             let weak = weak.clone();
