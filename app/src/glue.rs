@@ -3586,6 +3586,10 @@ impl Session {
         }
         let mut dirs = Vec::new();
         let mut files = Vec::new();
+        // 按用途挑能列出来的文件：挑铃声只看音频，导入只看能导入的格式。
+        // 这里以前一律走 is_audio，导入模式下列不出任何 .json / .ics，
+        // 于是「选择要导入的 JSON 文件」这个浏览器永远是空的。
+        let mode = self.browser_mode.get();
         if let Ok(read) = fs::read_dir(dir) {
             for item in read.flatten() {
                 let name = item.file_name().to_string_lossy().to_string();
@@ -3595,7 +3599,12 @@ impl Session {
                 let path = item.path();
                 if path.is_dir() {
                     dirs.push((name, path));
-                } else if is_audio(&path) {
+                } else if match mode {
+                    BrowserMode::Sound => is_audio(&path),
+                    BrowserMode::Import => is_importable(&path),
+                    // 挑备份目录时确认的是目录本身，文件不需要列出来。
+                    BrowserMode::BackupDir => false,
+                } {
                     files.push((name, path));
                 }
             }
@@ -6213,6 +6222,17 @@ fn is_audio(path: &Path) -> bool {
     )
 }
 
+/// 能被导入的文件格式：导出的 JSON，或日历 .ics。
+fn is_importable(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("json" | "ics")
+    )
+}
+
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
@@ -7423,6 +7443,21 @@ mod instant_popup_fields {
         let (evening, morning) = quick_clock_labels(daytime);
         assert_eq!(evening, "今晚 20:00");
         assert_eq!(morning, "明早 9:00");
+    }
+
+    /// 导入浏览器要能列出可导入的文件：以前一律按音频过滤，.json / .ics 永远列不出来，
+    /// 「选择要导入的 JSON 文件」这个入口因此是空的。
+    #[test]
+    fn importable_files_are_json_and_ics_only() {
+        assert!(is_importable(Path::new("/tmp/reminders.json")));
+        assert!(is_importable(Path::new("/tmp/cal.ICS")));
+        assert!(!is_importable(Path::new("/tmp/chime.wav")));
+        assert!(!is_importable(Path::new("/tmp/notes.txt")));
+        assert!(!is_importable(Path::new("/tmp/noext")));
+
+        // 铃声模式仍只看音频，两种用途不能混。
+        assert!(is_audio(Path::new("/tmp/chime.wav")));
+        assert!(!is_audio(Path::new("/tmp/reminders.json")));
     }
 
     /// 「今晚 20:00」这类快速档在 20 点之后不能再算成 1 分钟后。

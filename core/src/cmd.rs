@@ -139,8 +139,10 @@ pub fn resolve_in_all<'a>(
     if let Ok(index) = target.trim().parse::<usize>() {
         if target.trim().len() > 4 {
             // 长数字是 id 前缀，直接走 id 匹配。
-            let visible = visible_reminders(reminders, true, now);
-            return resolve_target(&visible, target);
+            // 这里必须和下面非数字分支用同一份候选集（含回收站）：
+            // uuid 前几位可能正好全是数字（约 6% 的 id），落到这条分支上，
+            // 用 visible_reminders 会把回收站里的条目滤掉，导致按 id 找不到它。
+            return resolve_target(&all_candidates(reminders), target);
         }
         // 纯数字先按「默认 list」的序号解释——这是用户刚看到的那份列表；
         // 越界时退到 `list --all` 的顺序，这样 `pause 3` 之后还能 `resume 3`。
@@ -156,11 +158,17 @@ pub fn resolve_in_all<'a>(
             }
         }
     }
+    resolve_target(&all_candidates(reminders), target)
+}
+
+/// 按 id 找时的候选集：未删除的在前，回收站的在后——回收站里的条目仍能按 id 找到，
+/// 只是不参与序号。序号由 visible_reminders 决定，与这里无关。
+fn all_candidates(reminders: &[Reminder]) -> Vec<&Reminder> {
     let mut all: Vec<&Reminder> = reminders.iter().filter(|item| !item.is_deleted()).collect();
     for item in reminders.iter().filter(|item| item.is_deleted()) {
         all.push(item);
     }
-    resolve_target(&all, target)
+    all
 }
 
 /// 按 id 取标题，找不到给空串（调用方已经确认过 id 存在）。
@@ -572,7 +580,10 @@ mod tests {
         // 完全没有的序号要报错。
         assert!(resolve_in_all(&all, "9", now).is_err());
         // 回收站里的条目只能按 id 找到。
+        // id 前 6 位写死成数字：uuid 前几位正好是数字时（约 6% 的概率）会走
+        // 「长数字按 id 前缀」那条分支，这里必须固定下来，否则这个测试会偶发失败。
         let mut trashed = item("丙", "90");
+        trashed.id = "13182900-dead-beef-dead-beefdeadbeef".into();
         trashed.deleted_at_ms = Some(1);
         let with_trash = vec![
             resolve_in_all(&all, "1", now).unwrap().clone(),
