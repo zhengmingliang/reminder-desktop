@@ -131,6 +131,16 @@ fn next_cron_after(expression: &str, origin_ms: i64) -> Option<i64> {
         .map(|time| time.timestamp_millis())
 }
 
+/// 这条提醒是不是正卡在「稍后提醒」里等时间到。
+///
+/// 只看字段有没有是不够的：稍后时间到了却没人清除（程序那时没在跑，或睡眠唤醒跨过了
+/// 那个点），字段会一直留着。此时它早已到期、正等着被处理，再按「正在稍后」展示
+/// 会让用户以为这条被推迟了。所以：过了点的稍后一律当作不存在。
+/// 真正的清除由调度线程做（due_reminders 命中后 finish_snooze），这里只管展示口径。
+pub fn snooze_pending_ms(reminder: &Reminder, now_ms: i64) -> Option<i64> {
+    reminder.snooze_until_ms.filter(|until| *until > now_ms)
+}
+
 /// 下一次触发点（毫秒）。暂停、稍后期间或已完成的一次性提醒返回 None。
 pub fn next_occurrence_ms(reminder: &Reminder) -> Option<i64> {
     if reminder.is_deleted() {
@@ -481,7 +491,9 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
         } else {
             ("待办", "todo")
         }
-    } else if reminder.snooze_until_ms.is_some() && reminder.enabled {
+    } else if snooze_pending_ms(reminder, now_ms(now)).is_some() && reminder.enabled {
+        // 过期的稍后不算「正在稍后」：它只是还没被调度线程清掉，继续显示「稍后」
+        // 会让用户以为这条被推迟了，实际它早已到期、正等着被处理。
         ("稍后", "snooze")
     } else if reminder.status == Status::Fired {
         // 三种收场：按过「已完成」的是真完成；只点过「知道了」的是已确认；
@@ -565,8 +577,7 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
         .last_fired_at_ms
         .map(|ms| format_point(millis_to_local(ms), now, false))
         .unwrap_or_default();
-    let scheduled_text = reminder
-        .snooze_until_ms
+    let scheduled_text = snooze_pending_ms(reminder, now_ms(now))
         .filter(|_| reminder.enabled)
         .map(|ms| format_point(millis_to_local(ms), now, true))
         .unwrap_or_else(|| match &reminder.schedule {
@@ -577,17 +588,18 @@ pub fn list_texts(reminder: &Reminder, now: DateTime<Local>) -> ListText {
         });
     // 相对时间：仅对已启用且确有下一次触发的提醒给出（概览「下一次提醒」大字）。
     let distance_text = if reminder.enabled && reminder.status != Status::Fired {
-        let next_at: Option<DateTime<Local>> = if let Some(until) = reminder.snooze_until_ms {
-            Some(millis_to_local(until))
-        } else {
-            match &reminder.schedule {
-                Schedule::Delay { fire_at_ms, .. } | Schedule::At { fire_at_ms } => {
-                    Some(millis_to_local(*fire_at_ms))
+        let next_at: Option<DateTime<Local>> =
+            if let Some(until) = snooze_pending_ms(reminder, now_ms(now)) {
+                Some(millis_to_local(until))
+            } else {
+                match &reminder.schedule {
+                    Schedule::Delay { fire_at_ms, .. } | Schedule::At { fire_at_ms } => {
+                        Some(millis_to_local(*fire_at_ms))
+                    }
+                    Schedule::Cron { .. } => next_occurrence_ms(reminder).map(millis_to_local),
+                    Schedule::Someday { .. } => None,
                 }
-                Schedule::Cron { .. } => next_occurrence_ms(reminder).map(millis_to_local),
-                Schedule::Someday { .. } => None,
-            }
-        };
+            };
         next_at
             .filter(|at| *at > now)
             .map(|at| format_distance(now, at))
@@ -844,9 +856,9 @@ pub fn today_timeline(reminders: &[Reminder], now: DateTime<Local>) -> Vec<Timel
                 is_next: false,
             });
         };
-        // 已被推迟到今天的触发点。
+        // 已被推迟到今天的触发点（过期的稍后不算推迟，它已经到期了）。
         if reminder.enabled {
-            if let Some(until) = reminder.snooze_until_ms {
+            if let Some(until) = snooze_pending_ms(reminder, now_ms) {
                 push(until, "snooze", "已稍后");
             }
         }
@@ -1030,6 +1042,7 @@ fn local_to_millis(time: DateTime<Local>) -> i64 {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use crate::model::{Schedule, Status, REMINDER_CAP};
     use chrono::TimeZone;
@@ -1760,6 +1773,37 @@ mod tests {
         assert_eq!(
             next_wake(std::slice::from_ref(&reminder), fire - Duration::minutes(8)),
             Some(fire - Duration::minutes(8))
+        );
+    }
+
+    /// 过期却没被清掉的稍后，不能再当「正在稍后」展示：角标不该是「稍后」，
+    /// 计划时间也不该显示那个早已过去的时间点。
+    #[test]
+    fn stale_snooze_is_not_shown_as_snoozing() {
+        let now = fixed(2026, 10, 20, 12, 0, 0);
+        let mut r = sample(
+            Schedule::At {
+                fire_at_ms: now_ms(now - Duration::hours(3)),
+            },
+            true,
+            Status::Pending,
+        );
+
+        // 还没到点的稍后：确实是「稍后」。
+        r.snooze_until_ms = Some(now_ms(now + Duration::minutes(30)));
+        assert!(snooze_pending_ms(&r, now_ms(now)).is_some());
+        assert_eq!(list_texts(&r, now).badge, "稍后");
+
+        // 已经过点的稍后：字段还在，但不再算「正在稍后」。
+        r.snooze_until_ms = Some(now_ms(now - Duration::minutes(30)));
+        assert!(
+            snooze_pending_ms(&r, now_ms(now)).is_none(),
+            "过期的稍后必须当作不存在"
+        );
+        assert_ne!(
+            list_texts(&r, now).badge,
+            "稍后",
+            "过期的稍后不能继续显示「稍后」角标"
         );
     }
 

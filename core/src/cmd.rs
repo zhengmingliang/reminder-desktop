@@ -5,7 +5,7 @@
 
 use chrono::{DateTime, Local};
 
-use crate::model::{millis_to_local, Reminder, Schedule, Status};
+use crate::model::{millis_to_local, now_ms, Reminder, Schedule, Status};
 use crate::schedule::{format_point, next_occurrence_ms};
 
 /// 命令行支持的动作。`add` 单独走 `parse_add`，这里不重复。
@@ -361,7 +361,7 @@ pub fn format_detail(reminder: &Reminder, now: DateTime<Local>) -> String {
         }
     };
     out.push_str(&format!("计划：{schedule}\n"));
-    out.push_str(&format!("状态：{}\n", status_text(reminder)));
+    out.push_str(&format!("状态：{}\n", status_text(reminder, now_ms(now))));
     if let Some(next) = next_occurrence_ms(reminder) {
         out.push_str(&format!(
             "下次：{}\n",
@@ -381,11 +381,17 @@ pub fn format_detail(reminder: &Reminder, now: DateTime<Local>) -> String {
     out.trim_end().to_string()
 }
 
-fn status_text(reminder: &Reminder) -> &'static str {
+fn status_text(reminder: &Reminder, now_ms: i64) -> &'static str {
     if reminder.is_deleted() {
         return "回收站";
     }
-    if reminder.snooze_until_ms.is_some() && reminder.enabled {
+    // 过期却没被清掉的稍后不算「稍后提醒中」——它只是在等调度线程处理。
+    if reminder
+        .snooze_until_ms
+        .filter(|until| *until > now_ms)
+        .is_some()
+        && reminder.enabled
+    {
         return "稍后提醒中";
     }
     match reminder.status {
