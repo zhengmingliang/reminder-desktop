@@ -51,9 +51,12 @@ export global Theme {
     out property <color> tip-bg: #1F2933;
     out property <color> tip-ink: #FFFFFF;
     out property <color> tip-sub: #D0D7DE;
-    out property <color> menu-line: #EEF1F4;
-    out property <color> menu-border: #D0D5DB;
-    out property <color> menu-ink: #2B3844;
-    out property <color> menu-pri: #0B5A54;
-    out property <color> menu-pri-bg: #E8F3F1;
+    // 托盘菜单的背景是 Theme.surface（跟随主题），分隔线与边框在深色下要换成
+    // 暗色，否则浅色的线会在深色底上刺眼；文字同理——深色底下沿用浅色墨色
+    // 只有 1.2:1 的对比度，几乎读不出来。
+    out property <color> menu-line: dark ? #29313A : #EEF1F4;
+    out property <color> menu-border: dark ? #3B4652 : #D0D5DB;
+    out property <color> menu-ink: dark ? #E8EDF2 : #2B3844;
+    out property <color> menu-pri: dark ? #5ED6C7 : #0B5A54;
+    out property <color> menu-pri-bg: dark ? #12332F : #E8F3F1;
 }

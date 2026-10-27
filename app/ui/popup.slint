@@ -222,463 +222,466 @@ export component PopupWindow inherits Window {
                             : Theme.pri;
                 }
 
-                VerticalLayout {
-                    padding-left: 24px;
-                    padding-right: 24px;
-                    padding-top: 20px;
-                    spacing: 14px;
-                    vertical-stretch: 1;
+            // 中间内容整体可滚动：正文、备注、稍后区块、推荐依据同时出现时，固定高度窗口会把它们挤掉甚至盖住底栏操作；滚动后至少都看得到。
+            ScrollView {
+                            VerticalLayout {
+                                padding-left: 24px;
+                                padding-right: 24px;
+                                padding-top: 20px;
+                                spacing: 14px;
+                                vertical-stretch: 1;
 
-                    HorizontalLayout {
-                        height: 32px;
-                        spacing: 10px;
+                                HorizontalLayout {
+                                    height: 32px;
+                                    spacing: 10px;
 
-                        Rectangle {
-                            width: 32px;
-                            height: 32px;
-                            border-radius: 8px;
-                            background: Theme.pri-tint;
-                            horizontal-stretch: 0;
-                            NamedIcon {
-                                icon-name: "bell-pri";
-                                s: 18px;
-                                x: (parent.width - self.width) / 2;
-                                y: (parent.height - self.height) / 2;
-                            }
-                        }
+                                    Rectangle {
+                                        width: 32px;
+                                        height: 32px;
+                                        border-radius: 8px;
+                                        background: Theme.pri-tint;
+                                        horizontal-stretch: 0;
+                                        NamedIcon {
+                                            icon-name: "bell-pri";
+                                            s: 18px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                        }
+                                    }
 
-                        VerticalLayout {
-                            horizontal-stretch: 1;
-                            spacing: 0px;
-                            alignment: center;
-                            Text {
-                                text: root.kicker;
-                                font-size: 12px;
-                                font-weight: 600;
-                                color: Theme.pri-text;
-                                overflow: elide;
-                            }
-                            Text {
-                                text: "计划时间 " + root.when-text;
-                                font-size: 12px;
-                                color: Theme.text3;
-                                overflow: elide;
-                            }
-                        }
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 0px;
+                                        alignment: center;
+                                        Text {
+                                            text: root.kicker;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            color: Theme.pri-text;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: "计划时间 " + root.when-text;
+                                            font-size: 12px;
+                                            color: Theme.text3;
+                                            overflow: elide;
+                                        }
+                                    }
 
-                        if root.stack-count > 1 : Rectangle {
-                            height: 24px;
-                            border-radius: 12px;
-                            border-width: 1px;
-                            border-color: Theme.line;
-                            background: Theme.sub;
-                            horizontal-stretch: 0;
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 8px;
-                                spacing: 4px;
-                                Text {
-                                    text: "还有 " + (root.stack-count - 1) + " 条";
-                                    font-size: 12px;
-                                    color: Theme.text2;
-                                    vertical-alignment: center;
-                                    horizontal-stretch: 0;
-                                }
-                                Rectangle {
-                                    width: 12px;
-                                    height: 100%;
-                                    horizontal-stretch: 0;
-                                    NamedIcon {
-                                        icon-name: "chevron-right-text3";
-                                        s: 12px;
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
+                                    if root.stack-count > 1 : Rectangle {
+                                        height: 24px;
+                                        border-radius: 12px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        background: Theme.sub;
+                                        horizontal-stretch: 0;
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 8px;
+                                            spacing: 4px;
+                                            Text {
+                                                text: "还有 " + (root.stack-count - 1) + " 条";
+                                                font-size: 12px;
+                                                color: Theme.text2;
+                                                vertical-alignment: center;
+                                                horizontal-stretch: 0;
+                                            }
+                                            Rectangle {
+                                                width: 12px;
+                                                height: 100%;
+                                                horizontal-stretch: 0;
+                                                NamedIcon {
+                                                    icon-name: "chevron-right-text3";
+                                                    s: 12px;
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                }
+                                            }
+                                            Rectangle { horizontal-stretch: 1; }
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.show-next(); }
+                                        }
                                     }
                                 }
-                                Rectangle { horizontal-stretch: 1; }
-                            }
-                            TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.show-next(); }
-                            }
-                        }
-                    }
 
-                    HorizontalLayout {
-                        spacing: 8px;
-                        alignment: start;
-                        if root.priority-kind == "urgent" || root.priority-kind == "high" : Rectangle {
-                            height: 20px;
-                            border-radius: 10px;
-                            border-width: 1px;
-                            horizontal-stretch: 0;
-                            y: 3px;
-                            background: root.priority-kind == "urgent" ? Theme.prio-urgent-bg : Theme.prio-high-bg;
-                            border-color: root.priority-kind == "urgent" ? Theme.prio-urgent-line : Theme.prio-high-line;
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                alignment: center;
-                                Text {
-                                    text: root.priority-text;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    color: root.priority-kind == "urgent" ? Theme.prio-urgent : Theme.prio-high;
-                                    vertical-alignment: center;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    if root.priority-kind == "urgent" || root.priority-kind == "high" : Rectangle {
+                                        height: 20px;
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        horizontal-stretch: 0;
+                                        y: 3px;
+                                        background: root.priority-kind == "urgent" ? Theme.prio-urgent-bg : Theme.prio-high-bg;
+                                        border-color: root.priority-kind == "urgent" ? Theme.prio-urgent-line : Theme.prio-high-line;
+                                        HorizontalLayout {
+                                            padding-left: 8px;
+                                            padding-right: 8px;
+                                            alignment: center;
+                                            Text {
+                                                text: root.priority-text;
+                                                font-size: 11px;
+                                                font-weight: 600;
+                                                color: root.priority-kind == "urgent" ? Theme.prio-urgent : Theme.prio-high;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: root.heading;
+                                        font-size: 20px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        wrap: word-wrap;
+                                        vertical-stretch: 0;
+                                        horizontal-stretch: 1;
+                                    }
                                 }
-                            }
-                        }
-                        Text {
-                            text: root.heading;
-                            font-size: 20px;
-                            font-weight: 600;
-                            color: Theme.text;
-                            wrap: word-wrap;
-                            vertical-stretch: 0;
-                            horizontal-stretch: 1;
-                        }
-                    }
 
-                    // 收件箱列表：逐条签收，签一条少一条，全部签完窗口自动收起。
-                    if root.inbox-rows.length > 0 : Rectangle {
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Theme.line;
-                        background: Theme.sub;
-                        vertical-stretch: 1;
-                        min-height: 120px;
-                        ScrollView {
-                            VerticalLayout {
-                                padding-left: 6px;
-                                padding-right: 6px;
-                                padding-top: 6px;
-                                padding-bottom: 6px;
-                                spacing: 4px;
-                                for row in root.inbox-rows : Rectangle {
-                                    height: 46px;
-                                    border-radius: 6px;
+                                // 收件箱列表：逐条签收，签一条少一条，全部签完窗口自动收起。
+                                if root.inbox-rows.length > 0 : Rectangle {
+                                    border-radius: 8px;
                                     border-width: 1px;
                                     border-color: Theme.line;
-                                    background: Theme.surface;
-                                    HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 8px;
-                                        spacing: 10px;
-                                        // 标签色条；没有标签就不画（Rust 侧给透明色）。
-                                        if row.tag-color != #00000000 : Rectangle {
-                                            width: 3px;
-                                            height: 100%;
-                                            background: row.tag-color;
-                                            horizontal-stretch: 0;
-                                        }
+                                    background: Theme.sub;
+                                    vertical-stretch: 1;
+                                    min-height: 120px;
+                                    ScrollView {
                                         VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: 0px;
-                                            Text {
-                                                text: row.title;
-                                                font-size: 13px;
-                                                font-weight: 600;
-                                                color: row.urgent ? Theme.prio-urgent : Theme.text;
-                                                overflow: elide;
-                                            }
-                                            Text {
-                                                text: row.when-text;
-                                                font-size: 11px;
-                                                color: Theme.text3;
-                                                overflow: elide;
-                                            }
-                                        }
-                                        // 这一条的「知道了」：点了就签收，行从列表里消失。
-                                        Rectangle {
-                                            height: 100%;
-                                            horizontal-stretch: 0;
-                                            width: row-ack-btn.preferred-width;
-                                            row-ack-btn := Rectangle {
-                                                y: (parent.height - self.height) / 2;
-                                                height: 26px;
+                                            padding-left: 6px;
+                                            padding-right: 6px;
+                                            padding-top: 6px;
+                                            padding-bottom: 6px;
+                                            spacing: 4px;
+                                            for row in root.inbox-rows : Rectangle {
+                                                height: 46px;
                                                 border-radius: 6px;
                                                 border-width: 1px;
-                                                border-color: row-ack-area.has-hover ? Theme.pri-text : Theme.line2;
-                                                background: row-ack-area.has-hover ? Theme.pri-tint : Theme.surface;
+                                                border-color: Theme.line;
+                                                background: Theme.surface;
                                                 HorizontalLayout {
                                                     padding-left: 10px;
-                                                    padding-right: 10px;
-                                                    alignment: center;
-                                                    Text {
-                                                        text: "知道了";
-                                                        font-size: 12px;
-                                                        font-weight: 500;
-                                                        color: Theme.pri-text;
-                                                        vertical-alignment: center;
+                                                    padding-right: 8px;
+                                                    spacing: 10px;
+                                                    // 标签色条；没有标签就不画（Rust 侧给透明色）。
+                                                    if row.tag-color != #00000000 : Rectangle {
+                                                        width: 3px;
+                                                        height: 100%;
+                                                        background: row.tag-color;
+                                                        horizontal-stretch: 0;
                                                     }
-                                                }
-                                                row-ack-area := TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.inbox-ack(row.id); }
+                                                    VerticalLayout {
+                                                        horizontal-stretch: 1;
+                                                        alignment: center;
+                                                        spacing: 0px;
+                                                        Text {
+                                                            text: row.title;
+                                                            font-size: 13px;
+                                                            font-weight: 600;
+                                                            color: row.urgent ? Theme.prio-urgent : Theme.text;
+                                                            overflow: elide;
+                                                        }
+                                                        Text {
+                                                            text: row.when-text;
+                                                            font-size: 11px;
+                                                            color: Theme.text3;
+                                                            overflow: elide;
+                                                        }
+                                                    }
+                                                    // 这一条的「知道了」：点了就签收，行从列表里消失。
+                                                    Rectangle {
+                                                        height: 100%;
+                                                        horizontal-stretch: 0;
+                                                        width: row-ack-btn.preferred-width;
+                                                        row-ack-btn := Rectangle {
+                                                            y: (parent.height - self.height) / 2;
+                                                            height: 26px;
+                                                            border-radius: 6px;
+                                                            border-width: 1px;
+                                                            border-color: row-ack-area.has-hover ? Theme.pri-text : Theme.line2;
+                                                            background: row-ack-area.has-hover ? Theme.pri-tint : Theme.surface;
+                                                            HorizontalLayout {
+                                                                padding-left: 10px;
+                                                                padding-right: 10px;
+                                                                alignment: center;
+                                                                Text {
+                                                                    text: "知道了";
+                                                                    font-size: 12px;
+                                                                    font-weight: 500;
+                                                                    color: Theme.pri-text;
+                                                                    vertical-alignment: center;
+                                                                }
+                                                            }
+                                                            row-ack-area := TouchArea {
+                                                                mouse-cursor: pointer;
+                                                                clicked => { root.inbox-ack(row.id); }
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
                                 }
-                            }
-                        }
-                    }
 
-                    if root.inbox-rows.length == 0 && root.tag-text != "" : HorizontalLayout {
-                        height: 18px;
-                        spacing: 6px;
-                        alignment: start;
-                        Rectangle {
-                            width: 8px;
-                            height: 8px;
-                            border-radius: 4px;
-                            background: root.tag-color;
-                            y: (parent.height - self.height) / 2;
-                        }
-                        Text {
-                            text: root.tag-text;
-                            font-size: 12px;
-                            color: Theme.text2;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-                    }
+                                if root.inbox-rows.length == 0 && root.tag-text != "" : HorizontalLayout {
+                                    height: 18px;
+                                    spacing: 6px;
+                                    alignment: start;
+                                    Rectangle {
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: root.tag-color;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                    Text {
+                                        text: root.tag-text;
+                                        font-size: 12px;
+                                        color: Theme.text2;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
 
-                    // 正文框：高度按文本测量自适应（padding 上下各 12 → +24px），
-                    // 最矮 44px 保证空正文时也有形；超高部分在框内滚动，
-                    // 上限保证标题栏/稍后提醒/底栏在 540px 窗口里不被挤出屏幕。
-                    if root.inbox-rows.length == 0 : Rectangle {
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Theme.line;
-                        background: Theme.sub;
-                        vertical-stretch: 0;
-                        height: min(max(body-fit.preferred-height + 24px, 44px), 128px);
-                        ScrollView {
-                            VerticalLayout {
-                                padding-left: 14px;
-                                padding-right: 14px;
-                                padding-top: 12px;
-                                padding-bottom: 12px;
-                                Text {
-                                    text: root.body;
-                                    font-size: 14px;
-                                    color: Theme.text2;
+                                // 正文框：高度按文本测量自适应（padding 上下各 12 → +24px），
+                                // 最矮 44px 保证空正文时也有形；超高部分在框内滚动，
+                                // 上限保证标题栏/稍后提醒/底栏在 540px 窗口里不被挤出屏幕。
+                                if root.inbox-rows.length == 0 : Rectangle {
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    background: Theme.sub;
+                                    vertical-stretch: 0;
+                                    height: min(max(body-fit.preferred-height + 24px, 44px), 128px);
+                                    ScrollView {
+                                        VerticalLayout {
+                                            padding-left: 14px;
+                                            padding-right: 14px;
+                                            padding-top: 12px;
+                                            padding-bottom: 12px;
+                                            Text {
+                                                text: root.body;
+                                                font-size: 14px;
+                                                color: Theme.text2;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                    // 隐藏的测量文本：按正文同宽换行，给出所需高度。
+                                    body-fit := Text {
+                                        visible: false;
+                                        x: 14px;
+                                        width: parent.width - 28px;
+                                        text: root.body;
+                                        font-size: 14px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                if root.inbox-rows.length == 0 && root.action-text != "" : Text {
+                                    text: root.action-text;
+                                    font-size: 12px;
+                                    color: Theme.pri-text;
                                     wrap: word-wrap;
                                 }
-                            }
-                        }
-                        // 隐藏的测量文本：按正文同宽换行，给出所需高度。
-                        body-fit := Text {
-                            visible: false;
-                            x: 14px;
-                            width: parent.width - 28px;
-                            text: root.body;
-                            font-size: 14px;
-                            wrap: word-wrap;
-                        }
-                    }
 
-                    if root.inbox-rows.length == 0 && root.action-text != "" : Text {
-                        text: root.action-text;
-                        font-size: 12px;
-                        color: Theme.pri-text;
-                        wrap: word-wrap;
-                    }
-
-                    if root.inbox-rows.length == 0 && root.note != "" : Text {
-                        text: root.note;
-                        font-size: 12px;
-                        color: Theme.text3;
-                        wrap: word-wrap;
-                    }
-
-                    if root.inbox-rows.length == 0 && root.repeat-minutes > 0 : Text {
-                        text: "没处理的话，" + root.repeat-minutes + " 分钟后会再响一次";
-                        font-size: 12px;
-                        color: Theme.text3;
-                        wrap: word-wrap;
-                    }
-
-                    // 稍后次数用完：整块换成一句说明，只留「知道了」。
-                    if root.inbox-rows.length == 0 && root.snooze-blocked : Rectangle {
-                        height: 44px;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Theme.warn-line;
-                        background: Theme.warn-bg;
-                        HorizontalLayout {
-                            padding-left: 14px;
-                            padding-right: 14px;
-                            alignment: center;
-                            Text {
-                                text: "这条提醒的稍后次数已经用完，点「知道了」结束。";
-                                font-size: 12px;
-                                color: Theme.warn-text;
-                                wrap: word-wrap;
-                            }
-                        }
-                    }
-
-                    if root.inbox-rows.length == 0 && !root.snooze-blocked : VerticalLayout {
-                        spacing: 8px;
-                        HorizontalLayout {
-                            height: 18px;
-                            spacing: 10px;
-                            Text {
-                                text: "稍后提醒";
-                                font-size: 13px;
-                                font-weight: 600;
-                                color: Theme.text;
-                                vertical-alignment: center;
-                                horizontal-stretch: 0;
-                            }
-                            // 有次数上限时把这些话放在标题旁边，用户一眼知道还能拖几次。
-                            if root.snooze-left != "" : Text {
-                                text: root.snooze-left;
-                                font-size: 12px;
-                                color: Theme.warn-text;
-                                vertical-alignment: center;
-                                horizontal-stretch: 0;
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text {
-                                text: "点击或按数字键";
-                                font-size: 12px;
-                                color: Theme.text3;
-                                vertical-alignment: center;
-                                horizontal-stretch: 0;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            height: 40px;
-                            spacing: 8px;
-                            SnoozeChip {
-                                horizontal-stretch: 1;
-                                label: "5 分钟";
-                                key: "1";
-                                minutes: 5;
-                                mono-family: root.mono-font;
-                                fired(m) => { root.snooze(m); }
-                            }
-                            SnoozeChip {
-                                horizontal-stretch: 1;
-                                label: "15 分钟";
-                                key: "2";
-                                minutes: 15;
-                                mono-family: root.mono-font;
-                                fired(m) => { root.snooze(m); }
-                            }
-                            SnoozeChip {
-                                horizontal-stretch: 1;
-                                label: "30 分钟";
-                                key: "3";
-                                minutes: 30;
-                                mono-family: root.mono-font;
-                                fired(m) => { root.snooze(m); }
-                            }
-                            SnoozeChip {
-                                horizontal-stretch: 1;
-                                label: "1 小时";
-                                key: "4";
-                                minutes: 60;
-                                mono-family: root.mono-font;
-                                fired(m) => { root.snooze(m); }
-                            }
-                        }
-
-                        // 自定义时长：45、1h、2d 都认；回车由输入框冒泡给 FocusScope 处理不了，
-                        // 所以这里点「稍后」按钮或按数字键 5 聚焦后输入再点按钮。
-                        HorizontalLayout {
-                            height: 32px;
-                            spacing: 8px;
-                            custom-field := Field {
-                                horizontal-stretch: 1;
-                                field-height: 32px;
-                                font-size: 13px;
-                                mono: true;
-                                mono-family: root.mono-font;
-                                placeholder: "自定义，例如 45、1h、2d";
-                                invalid: root.custom-error != "";
-                                text <=> root.custom-minutes;
-                                edited(t) => { root.custom-error = ""; }
-                            }
-                            Rectangle {
-                                height: 32px;
-                                width: 56px;
-                                horizontal-stretch: 0;
-                                border-radius: 6px;
-                                border-width: 1px;
-                                border-color: custom-area.has-hover ? Theme.pri-text : Theme.line2;
-                                background: custom-area.has-hover ? Theme.hover : Theme.surface;
-                                Text {
-                                    text: "稍后";
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.text;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
+                                if root.inbox-rows.length == 0 && root.note != "" : Text {
+                                    text: root.note;
+                                    font-size: 12px;
+                                    color: Theme.text3;
+                                    wrap: word-wrap;
                                 }
-                                custom-area := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.snooze-custom(root.custom-minutes); }
-                                }
-                            }
-                        }
-                        if root.custom-error != "" : Text {
-                            text: root.custom-error;
-                            font-size: 11px;
-                            color: Theme.danger;
-                            wrap: word-wrap;
-                        }
 
-                        // 推荐的下一次提醒时刻：点一下就按推荐值稍后，
-                        // 下面一行写清依据（为什么是这个点），免得用户猜。
-                        HorizontalLayout {
-                            height: 20px;
-                            spacing: 8px;
-                            Rectangle {
-                                horizontal-stretch: 0;
-                                width: next-time-text.preferred-width;
-                                height: 20px;
-                                border-radius: 6px;
-                                background: next-area.has-hover ? Theme.pri-tint : transparent;
-                                next-time-text := Text {
-                                    width: 100%;
-                                    height: 100%;
-                                    text: "下次 " + root.next-time-label;
-                                    font-size: 13px;
-                                    font-weight: 500;
-                                    color: Theme.pri-text;
-                                    vertical-alignment: center;
+                                if root.inbox-rows.length == 0 && root.repeat-minutes > 0 : Text {
+                                    text: "没处理的话，" + root.repeat-minutes + " 分钟后会再响一次";
+                                    font-size: 12px;
+                                    color: Theme.text3;
+                                    wrap: word-wrap;
                                 }
-                                next-area := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.snooze-suggested(); }
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                            Text {
-                                text: "到点会再次弹出并播放铃声";
-                                font-size: 12px;
-                                color: Theme.text3;
-                                vertical-alignment: center;
-                                horizontal-stretch: 0;
-                            }
-                        }
-                        if root.next-time-basis != "" : Text {
-                            text: root.next-time-basis;
-                            font-size: 11px;
-                            color: Theme.text3;
-                            wrap: word-wrap;
-                        }
-                    }
 
-                    // 余量全部沉到底部（与设计稿一致）
-                    Rectangle { vertical-stretch: 1; }
-                }
+                                // 稍后次数用完：整块换成一句说明，只留「知道了」。
+                                if root.inbox-rows.length == 0 && root.snooze-blocked : Rectangle {
+                                    height: 44px;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: Theme.warn-line;
+                                    background: Theme.warn-bg;
+                                    HorizontalLayout {
+                                        padding-left: 14px;
+                                        padding-right: 14px;
+                                        alignment: center;
+                                        Text {
+                                            text: "这条提醒的稍后次数已经用完，点「知道了」结束。";
+                                            font-size: 12px;
+                                            color: Theme.warn-text;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                if root.inbox-rows.length == 0 && !root.snooze-blocked : VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout {
+                                        height: 18px;
+                                        spacing: 10px;
+                                        Text {
+                                            text: "稍后提醒";
+                                            font-size: 13px;
+                                            font-weight: 600;
+                                            color: Theme.text;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 0;
+                                        }
+                                        // 有次数上限时把这些话放在标题旁边，用户一眼知道还能拖几次。
+                                        if root.snooze-left != "" : Text {
+                                            text: root.snooze-left;
+                                            font-size: 12px;
+                                            color: Theme.warn-text;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 0;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Text {
+                                            text: "点击或按数字键";
+                                            font-size: 12px;
+                                            color: Theme.text3;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 0;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        height: 40px;
+                                        spacing: 8px;
+                                        SnoozeChip {
+                                            horizontal-stretch: 1;
+                                            label: "5 分钟";
+                                            key: "1";
+                                            minutes: 5;
+                                            mono-family: root.mono-font;
+                                            fired(m) => { root.snooze(m); }
+                                        }
+                                        SnoozeChip {
+                                            horizontal-stretch: 1;
+                                            label: "15 分钟";
+                                            key: "2";
+                                            minutes: 15;
+                                            mono-family: root.mono-font;
+                                            fired(m) => { root.snooze(m); }
+                                        }
+                                        SnoozeChip {
+                                            horizontal-stretch: 1;
+                                            label: "30 分钟";
+                                            key: "3";
+                                            minutes: 30;
+                                            mono-family: root.mono-font;
+                                            fired(m) => { root.snooze(m); }
+                                        }
+                                        SnoozeChip {
+                                            horizontal-stretch: 1;
+                                            label: "1 小时";
+                                            key: "4";
+                                            minutes: 60;
+                                            mono-family: root.mono-font;
+                                            fired(m) => { root.snooze(m); }
+                                        }
+                                    }
+
+                                    // 自定义时长：45、1h、2d 都认；回车由输入框冒泡给 FocusScope 处理不了，
+                                    // 所以这里点「稍后」按钮或按数字键 5 聚焦后输入再点按钮。
+                                    HorizontalLayout {
+                                        height: 32px;
+                                        spacing: 8px;
+                                        custom-field := Field {
+                                            horizontal-stretch: 1;
+                                            field-height: 32px;
+                                            font-size: 13px;
+                                            mono: true;
+                                            mono-family: root.mono-font;
+                                            placeholder: "自定义，例如 45、1h、2d";
+                                            invalid: root.custom-error != "";
+                                            text <=> root.custom-minutes;
+                                            edited(t) => { root.custom-error = ""; }
+                                        }
+                                        Rectangle {
+                                            height: 32px;
+                                            width: 56px;
+                                            horizontal-stretch: 0;
+                                            border-radius: 6px;
+                                            border-width: 1px;
+                                            border-color: custom-area.has-hover ? Theme.pri-text : Theme.line2;
+                                            background: custom-area.has-hover ? Theme.hover : Theme.surface;
+                                            Text {
+                                                text: "稍后";
+                                                font-size: 13px;
+                                                font-weight: 500;
+                                                color: Theme.text;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            custom-area := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.snooze-custom(root.custom-minutes); }
+                                            }
+                                        }
+                                    }
+                                    if root.custom-error != "" : Text {
+                                        text: root.custom-error;
+                                        font-size: 11px;
+                                        color: Theme.danger;
+                                        wrap: word-wrap;
+                                    }
+
+                                    // 推荐的下一次提醒时刻：点一下就按推荐值稍后，
+                                    // 下面一行写清依据（为什么是这个点），免得用户猜。
+                                    HorizontalLayout {
+                                        height: 20px;
+                                        spacing: 8px;
+                                        Rectangle {
+                                            horizontal-stretch: 0;
+                                            width: next-time-text.preferred-width;
+                                            height: 20px;
+                                            border-radius: 6px;
+                                            background: next-area.has-hover ? Theme.pri-tint : transparent;
+                                            next-time-text := Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "下次 " + root.next-time-label;
+                                                font-size: 13px;
+                                                font-weight: 500;
+                                                color: Theme.pri-text;
+                                                vertical-alignment: center;
+                                            }
+                                            next-area := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.snooze-suggested(); }
+                                            }
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Text {
+                                            text: "到点会再次弹出并播放铃声";
+                                            font-size: 12px;
+                                            color: Theme.text3;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 0;
+                                        }
+                                    }
+                                    if root.next-time-basis != "" : Text {
+                                        text: root.next-time-basis;
+                                        font-size: 11px;
+                                        color: Theme.text3;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                // 余量全部沉到底部（与设计稿一致）
+                                Rectangle { vertical-stretch: 1; }
+                            }
+            }
 
                 // 底栏：上方留 14px，再是 1px 分隔线 + 64px 操作区
                 Rectangle {
