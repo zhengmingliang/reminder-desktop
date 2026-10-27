@@ -12,15 +12,23 @@ pub fn download_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("updates")
 }
 
-/// 取清单内容：http(s) 走 curl，其余按本地文件读。
+/// 取清单内容：https 走 curl，其余按本地文件读。
+///
+/// 只认 https：明文 http 会被中间人改掉清单与压缩包，而这里唯一能验的是
+/// 清单自带的 sha256，哈希与载荷同源于一条信道，验了也挡不住替换。
+/// 重定向保留（GitHub 发布地址要跳到对象存储），但用 `--proto =https`
+/// 把重定向目标也锁在 https 上，避免中途降级到明文。
 pub fn read_source(url: &str) -> Result<Vec<u8>, String> {
     let url = url.trim();
     if url.is_empty() {
         return Err("更新地址为空".into());
     }
-    if url.starts_with("http://") || url.starts_with("https://") {
+    if url.starts_with("http://") {
+        return Err("更新地址必须是 https，明文 http 不接受".into());
+    }
+    if url.starts_with("https://") {
         let output = Command::new("curl")
-            .args(["-fsSL", "--max-time", "20", url])
+            .args(["-fsSL", "--proto", "=https", "--max-time", "20", url])
             .output()
             .map_err(|error| format!("无法调用 curl：{error}"))?;
         if output.status.success() {
@@ -106,22 +114,37 @@ fn run_quiet(program: &str, args: [&str; 4]) -> Result<(), String> {
 }
 
 /// 在解压目录里找可执行文件（包里可能套了一层目录）。
+///
+/// 只认普通文件：包里若放一个名为 reminder-desktop 的符号链接，后面
+/// `replace_and_restart` 的 fs::copy 会顺着链接写过去，把「替换自己的二进制」
+/// 变成「往链接指向的位置写内容再执行它」。
+/// 目录同理只进真实目录——自引用的目录链接会让遍历无限展开。
 fn find_binary(dir: &Path) -> Option<PathBuf> {
     let wanted = if cfg!(windows) {
         "reminder-desktop.exe"
     } else {
         "reminder-desktop"
     };
-    let mut stack = vec![dir.to_path_buf()];
-    while let Some(current) = stack.pop() {
+    // 深度上限：包里套几层目录是正常的，套几十层就不是了。
+    const MAX_DEPTH: usize = 8;
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((current, depth)) = stack.pop() {
         let Ok(entries) = fs::read_dir(&current) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if entry.file_name().to_string_lossy() == wanted {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                if depth + 1 < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                }
+            } else if file_type.is_file() && entry.file_name().to_string_lossy() == wanted {
                 return Some(path);
             }
         }
@@ -253,6 +276,77 @@ mod tests {
         assert_eq!(found.file_name().unwrap(), "reminder-desktop");
         assert_eq!(fs::read(&found).unwrap(), b"fake binary");
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 包里放一个指向别处的同名符号链接时，不能把它当成新版本二进制——
+    /// 后面 fs::copy 会顺着链接写过去。
+    #[test]
+    fn unpack_ignores_a_symlink_named_like_the_binary() {
+        if Command::new("tar").arg("--version").output().is_err() {
+            return; // 这台机器没有 tar，跳过
+        }
+        let root = std::env::temp_dir().join(format!("rd-update-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pkg")).unwrap();
+        fs::write(root.join("TARGET"), b"do not overwrite me").unwrap();
+        let link = root.join("pkg/reminder-desktop");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("TARGET"), &link).unwrap();
+        #[cfg(not(unix))]
+        {
+            fs::write(&link, b"fake").unwrap();
+        }
+
+        let archive = root.join("link.tar.gz");
+        let status = Command::new("tar")
+            .args([
+                "-czf",
+                archive.to_str().unwrap(),
+                "-C",
+                root.join("pkg").to_str().unwrap(),
+                "reminder-desktop",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "造测试用的 tar.gz 失败");
+
+        let extracted = root.join("out");
+        fs::create_dir_all(&extracted).unwrap();
+        let status = Command::new("tar")
+            .args([
+                "-xzf",
+                archive.to_str().unwrap(),
+                "-C",
+                extracted.to_str().unwrap(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "解压测试用的 tar.gz 失败");
+
+        // 包里只有一个同名符号链接：必须当没找到，绝不能返回它。
+        assert!(
+            extracted.join("reminder-desktop").exists(),
+            "前提：链接本身确实被解出来了"
+        );
+        assert!(
+            find_binary(&extracted).is_none(),
+            "符号链接不能当可执行文件返回"
+        );
+
+        // 真文件仍然要能找到（别把防护做成一刀切）。
+        fs::create_dir_all(extracted.join("real")).unwrap();
+        fs::write(extracted.join("real/reminder-desktop"), b"ok").unwrap();
+        let found = find_binary(&extracted).expect("真文件仍应被找到");
+        assert_eq!(fs::read(&found).unwrap(), b"ok");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 明文 http 的更新地址必须拒绝：清单与压缩包同源，sha256 挡不住换包。
+    #[test]
+    fn read_source_rejects_plaintext_http() {
+        let error = read_source("http://example.com/manifest.json").unwrap_err();
+        assert!(error.contains("https"), "实际错误：{error}");
     }
 
     #[test]
