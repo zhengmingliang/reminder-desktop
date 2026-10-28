@@ -56,6 +56,13 @@ fn add_direct(data_dir: &Path, draft: &Draft) -> Result<(), String> {
     )
     .map_err(report_message)?;
     store.upsert(reminder.clone())?;
+    store.record_event(
+        reminder_core::HistoryKind::Created,
+        &reminder.id,
+        &reminder.title,
+        "命令行添加",
+        Local::now().timestamp_millis(),
+    );
     println!("已添加提醒：{}（{}）", reminder.title, summarize(&reminder));
     Ok(())
 }

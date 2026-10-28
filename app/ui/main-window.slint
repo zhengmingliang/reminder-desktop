@@ -70,6 +70,15 @@ export struct RecordRow {
     badge-kind: string,
 }
 
+// 历史记录页的一行：badge-kind = ok / warn / danger / neutral。
+export struct HistoryRow {
+    time-text: string,
+    kind-text: string,
+    badge-kind: string,
+    title: string,
+    detail: string,
+}
+
 // 系统标题栏：32px 深色条，标题居中，右侧三个 12px 图标（最小化 / 最大化 / 关闭）。
 component TitleBar inherits Rectangle {
     in property <string> caption;
@@ -349,6 +358,8 @@ component ReminderItem inherits Rectangle {
             border-radius: 10px;
             border-width: 1px;
             horizontal-stretch: 0;
+            // 胶囊比两行文字矮，固定高度默认贴行顶；声明居中才立在实际行高中间。
+            cross-axis-self-alignment: center;
             background: root.item.priority-kind == "urgent" ? Theme.prio-urgent-bg : Theme.prio-high-bg;
             border-color: root.item.priority-kind == "urgent" ? Theme.prio-urgent-line : Theme.prio-high-line;
             HorizontalLayout {
@@ -472,6 +483,9 @@ component PriorityLine inherits Rectangle {
             border-radius: 4px;
             background: root.dot;
             horizontal-stretch: 0;
+            // HorizontalLayout 里固定高度的子元素默认贴行顶，不居中；
+            // 显式声明交叉轴居中，圆点才和旁边垂直居中的文字对齐。
+            cross-axis-self-alignment: center;
         }
         Text {
             text: root.label;
@@ -730,6 +744,104 @@ component RecordLine inherits Rectangle {
     }
 }
 
+// 历史记录行：等宽时间 + 类型徽标 + 标题与补充说明。
+// 比最近记录行高一点，多放一行 detail；徽标支持 danger（错过、彻底删除）。
+component HistoryLine inherits Rectangle {
+    in property <string> time-text;
+    in property <string> kind-text;
+    in property <string> badge-kind: "neutral";
+    in property <string> title;
+    in property <string> detail;
+    in property <string> mono-family;
+    in property <bool> divider: true;
+
+    property <length> badge-width: ceil(history-badge-text.preferred-width / 1px) * 1px + 16px;
+    history-badge-text := Text {
+        visible: false;
+        text: root.kind-text;
+        font-size: 12px;
+        font-weight: 500;
+    }
+
+    height: root.detail == "" ? 44px : 52px;
+
+    HorizontalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 12px;
+        Text {
+            width: 88px;
+            horizontal-stretch: 0;
+            text: root.time-text;
+            font-family: root.mono-family;
+            font-size: 12px;
+            color: Theme.text3;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            height: 100%;
+            horizontal-stretch: 0;
+            width: root.badge-width;
+            Rectangle {
+                y: (parent.height - 20px) / 2;
+                width: root.badge-width;
+                height: 20px;
+                border-radius: 10px;
+                background: root.badge-kind == "ok"
+                    ? Theme.ok-bg
+                    : root.badge-kind == "warn"
+                        ? Theme.warn-bg
+                        : root.badge-kind == "danger"
+                            ? Theme.danger-bg
+                            : Theme.seg;
+                Text {
+                    width: parent.width - 16px;
+                    height: parent.height;
+                    x: 8px;
+                    text: root.kind-text;
+                    font-size: 12px;
+                    font-weight: 500;
+                    color: root.badge-kind == "ok"
+                        ? Theme.ok
+                        : root.badge-kind == "warn"
+                            ? Theme.warn-text
+                            : root.badge-kind == "danger"
+                                ? Theme.danger
+                                : Theme.text2;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+            alignment: center;
+            Text {
+                text: root.title;
+                font-size: 13px;
+                color: Theme.text2;
+                overflow: elide;
+            }
+            if root.detail != "" : Text {
+                text: root.detail;
+                font-size: 12px;
+                color: Theme.text3;
+                overflow: elide;
+            }
+        }
+    }
+
+    if root.divider : Rectangle {
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Theme.line;
+    }
+}
+
 export component MainWindow inherits Window {
     no-frame: true;
     title: "桌面提醒";
@@ -825,6 +937,14 @@ export component MainWindow inherits Window {
     // 本次运行里补发过的「错过」提醒条数，用于概览的补看入口。
     in-out property <int> missed-notices-count: 0;
     in-out property <[RecordRow]> records: [];
+    // 历史记录页：倒序的全量生命周期事件与当前筛选。
+    in-out property <[HistoryRow]> history-rows: [];
+    in-out property <string> history-count: "0";
+    in-out property <string> history-filter: "all";
+    // 「全部 / 触发 / 处理 / 管理」四个筛选 chip，给每档的条数，标题旁显示总数。
+    in-out property <string> history-trigger-count: "0";
+    in-out property <string> history-handle-count: "0";
+    in-out property <string> history-manage-count: "0";
     in-out property <string> preview-head: "";
     in-out property <string> preview-next: "";
     in-out property <bool> form-sound: true;
@@ -958,6 +1078,9 @@ export component MainWindow inherits Window {
     callback todo-toggle(string);
     callback convert-todo(string);
     callback show-todos();
+    // 历史记录：打开页面、切换筛选组（all / trigger / handle / manage）。
+    callback open-history();
+    callback history-filter-changed(string);
     // 快速添加框按回车：带时间档的建提醒，纯文字建待办。
     callback quick-add-accepted(string);
     callback backup-dir-pick();
@@ -1802,6 +1925,56 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            // 历史记录入口：与回收站同款的底部条，点开独立页面。
+                            Rectangle {
+                                height: 40px;
+                                background: Theme.sub;
+                                history-entry := Rectangle {
+                                    x: 12px;
+                                    y: 5px;
+                                    width: parent.width - 24px;
+                                    height: 30px;
+                                    border-radius: 6px;
+                                    background: root.main-view == "history"
+                                        ? Theme.pri-tint
+                                        : history-ta.has-hover ? Theme.hover : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
+                                        Rectangle {
+                                            width: 14px;
+                                            height: 100%;
+                                            horizontal-stretch: 0;
+                                            NamedIcon {
+                                                icon-name: "history-text2";
+                                                s: 14px;
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                            }
+                                        }
+                                        Text {
+                                            text: "历史记录";
+                                            font-size: 12px;
+                                            font-weight: 500;
+                                            color: root.main-view == "history" ? Theme.pri-text : Theme.text2;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        if root.history-count != "0" : Text {
+                                            text: root.history-count;
+                                            font-size: 11px;
+                                            color: Theme.text3;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    history-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-history(); }
+                                    }
+                                }
+                            }
+
                             // 回收站入口：显示条数；进入回收站后变为「返回列表」。
                             Rectangle {
                                 height: 40px;
@@ -2346,13 +2519,25 @@ export component MainWindow inherits Window {
                                             padding-top: 18px;
                                             padding-bottom: 18px;
                                             spacing: 4px;
-                                            Text {
+                                            HorizontalLayout {
                                                 height: 29px;
-                                                text: "最近记录";
-                                                font-size: 14px;
-                                                font-weight: 600;
-                                                color: Theme.text;
-                                                vertical-alignment: center;
+                                                spacing: 8px;
+                                                Text {
+                                                    text: "最近记录";
+                                                    font-size: 14px;
+                                                    font-weight: 600;
+                                                    color: Theme.text;
+                                                    vertical-alignment: center;
+                                                }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                if root.history-count != "0" : Chip {
+                                                    pill: true;
+                                                    chip-height: 22px;
+                                                    pad-x: 8px;
+                                                    font-size: 11px;
+                                                    label: "全部 →";
+                                                    clicked => { root.open-history(); }
+                                                }
                                             }
                                             for entry[index] in root.records : RecordLine {
                                                 time-text: entry.time-text;
@@ -3788,6 +3973,127 @@ export component MainWindow inherits Window {
                                     width: 100%;
                                     height: 1px;
                                     background: Theme.line;
+                                }
+                            }
+                        }
+
+                        // 历史记录页：全量生命周期事件，倒序，按组筛选。
+                        if root.main-view == "history" : ScrollView {
+                            vertical-stretch: 1;
+                            VerticalLayout {
+                                padding-left: 32px;
+                                padding-right: 32px;
+                                padding-top: 20px;
+                                padding-bottom: 20px;
+                                spacing: 14px;
+                                alignment: start;
+
+                                HorizontalLayout {
+                                    height: 28px;
+                                    spacing: 12px;
+                                    IconTextBtn {
+                                        icon-name: "chevron-left-text2";
+                                        icon-size: 14px;
+                                        label: "概览";
+                                        transparent: true;
+                                        btn-height: 28px;
+                                        pad-x: 10px;
+                                        clicked => { root.main-view = "overview"; }
+                                    }
+                                    Text {
+                                        text: "历史记录";
+                                        font-size: 20px;
+                                        font-weight: 600;
+                                        color: Theme.text;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: "共 " + root.history-count + " 条";
+                                        font-size: 13px;
+                                        color: Theme.text3;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 0;
+                                    }
+                                }
+
+                                // 筛选：触发 = 到点相关，处理 = 用户对提醒的处理，管理 = 提醒本身的变化。
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    Chip {
+                                        label: "全部";
+                                        active: root.history-filter == "all";
+                                        clicked => {
+                                            root.history-filter = "all";
+                                            root.history-filter-changed("all");
+                                        }
+                                    }
+                                    Chip {
+                                        label: "触发 · " + root.history-trigger-count;
+                                        active: root.history-filter == "trigger";
+                                        clicked => {
+                                            root.history-filter = "trigger";
+                                            root.history-filter-changed("trigger");
+                                        }
+                                    }
+                                    Chip {
+                                        label: "处理 · " + root.history-handle-count;
+                                        active: root.history-filter == "handle";
+                                        clicked => {
+                                            root.history-filter = "handle";
+                                            root.history-filter-changed("handle");
+                                        }
+                                    }
+                                    Chip {
+                                        label: "管理 · " + root.history-manage-count;
+                                        active: root.history-filter == "manage";
+                                        clicked => {
+                                            root.history-filter = "manage";
+                                            root.history-filter-changed("manage");
+                                        }
+                                    }
+                                }
+
+                                Card {
+                                    VerticalLayout {
+                                        padding-left: 20px;
+                                        padding-right: 20px;
+                                        padding-top: 12px;
+                                        padding-bottom: 12px;
+                                        spacing: 4px;
+                                        for row[index] in root.history-rows : HistoryLine {
+                                            mono-family: root.mono-font;
+                                            time-text: row.time-text;
+                                            kind-text: row.kind-text;
+                                            badge-kind: row.badge-kind;
+                                            title: row.title;
+                                            detail: row.detail;
+                                            divider: index + 1 < root.history-rows.length;
+                                        }
+                                        if root.history-rows.length == 0 : Text {
+                                            height: 64px;
+                                            text: root.history-filter == "all"
+                                                ? "还没有记录：提醒触发、确认、完成之后都会记在这里"
+                                                : "这一类暂时没有记录";
+                                            font-size: 13px;
+                                            color: Theme.text3;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            wrap: word-wrap;
+                                        }
+                                        Rectangle {
+                                            height: 1px;
+                                            background: Theme.line;
+                                        }
+                                        Text {
+                                            text: "保留最近 2000 条，存放在数据目录的 history.json；随提醒数据一起留存。";
+                                            font-size: 12px;
+                                            color: Theme.text3;
+                                            wrap: word-wrap;
+                                        }
+                                    }
                                 }
                             }
                         }

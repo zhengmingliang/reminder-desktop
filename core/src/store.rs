@@ -3,8 +3,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
+use chrono::Local;
 use serde::{Deserialize, Serialize};
 
+use crate::history::{HistoryKind, HistoryLog};
 use crate::model::{Reminder, Schedule};
 
 const VERSION: u32 = 1;
@@ -34,6 +36,8 @@ pub struct Blocked {
 pub struct Store {
     path: PathBuf,
     pub reminders: Vec<Reminder>,
+    /// 生命周期事件日志，存同目录的 `history.json`，与提醒本体分开。
+    pub history: HistoryLog,
     persist_blocked: Option<Blocked>,
     repaired: bool,
     /// 备份与按天快照的落盘目录；None 表示跟数据文件同目录。
@@ -45,6 +49,12 @@ impl Store {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
+        let history = HistoryLog::load(
+            &path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from(".")),
+        );
         match load_file(&path) {
             Load::Ready {
                 reminders,
@@ -53,6 +63,7 @@ impl Store {
                 let store = Self {
                     path,
                     reminders,
+                    history,
                     persist_blocked: None,
                     repaired,
                     backup_override: None,
@@ -69,6 +80,7 @@ impl Store {
             } => Self {
                 path,
                 reminders,
+                history,
                 persist_blocked: Some(blocked),
                 repaired,
                 backup_override: None,
@@ -76,6 +88,7 @@ impl Store {
             Load::Blocked(blocked) => Self {
                 path,
                 reminders: Vec::new(),
+                history,
                 persist_blocked: Some(blocked),
                 repaired: false,
                 backup_override: None,
@@ -108,6 +121,21 @@ impl Store {
         self.persist_blocked.is_some()
     }
 
+    /// 记一条生命周期事件。只读模式下静默跳过（历史也是数据，不该在坏盘上硬写）。
+    pub fn record_event(
+        &mut self,
+        kind: HistoryKind,
+        id: &str,
+        title: &str,
+        detail: impl Into<String>,
+        now_ms: i64,
+    ) {
+        if self.read_only() {
+            return;
+        }
+        self.history.record(kind, id, title, detail, now_ms);
+    }
+
     pub fn upsert(&mut self, reminder: Reminder) -> Result<(), String> {
         self.ensure_writable()?;
         if let Some(index) = self
@@ -130,6 +158,8 @@ impl Store {
         };
         if self.reminders[index].deleted_at_ms.is_none() {
             self.reminders[index].deleted_at_ms = Some(now_ms);
+            let title = self.reminders[index].title.clone();
+            self.record_event(HistoryKind::Trashed, id, &title, "移入回收站", now_ms);
             self.write_all()?;
         }
         Ok(())
@@ -153,6 +183,8 @@ impl Store {
         item.snooze_until_ms = None;
         item.early_notice_sent_ms = None;
         item.updated_at_ms = now_ms;
+        let title = item.title.clone();
+        self.record_event(HistoryKind::Restored, id, &title, "从回收站恢复", now_ms);
         self.write_all()
     }
 
@@ -164,6 +196,8 @@ impl Store {
             return Ok(());
         };
         item.acknowledged_at_ms = Some(now_ms);
+        let title = item.title.clone();
+        self.record_event(HistoryKind::Acknowledged, id, &title, "知道了", now_ms);
         self.write_all()
     }
 
@@ -179,6 +213,8 @@ impl Store {
         }
         item.completed_at_ms = Some(now_ms);
         item.completion_count = item.completion_count.saturating_add(1);
+        let title = item.title.clone();
+        self.record_event(HistoryKind::Completed, id, &title, "已完成", now_ms);
         self.write_all()
     }
 
@@ -211,6 +247,13 @@ impl Store {
             added += 1;
         }
         if added > 0 {
+            self.record_event(
+                HistoryKind::Imported,
+                "",
+                "导入",
+                format!("导入 {added} 条提醒"),
+                now_ms,
+            );
             self.write_all()?;
         }
         Ok((added, skipped))
@@ -219,10 +262,24 @@ impl Store {
     /// 彻底删除：从文件里真正移除，不可恢复。
     pub fn purge(&mut self, id: &str) -> Result<(), String> {
         self.ensure_writable()?;
+        let title = self
+            .reminders
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.title.clone());
         let before = self.reminders.len();
         self.reminders.retain(|item| item.id != id);
         if self.reminders.len() == before {
             return Err("这条提醒已经不存在".into());
+        }
+        if let Some(title) = title {
+            self.record_event(
+                HistoryKind::Deleted,
+                id,
+                &title,
+                "彻底删除",
+                Local::now().timestamp_millis(),
+            );
         }
         self.write_all()
     }
@@ -234,6 +291,13 @@ impl Store {
         self.reminders.retain(|item| item.deleted_at_ms.is_none());
         let purged = before - self.reminders.len();
         if purged > 0 {
+            self.record_event(
+                HistoryKind::Deleted,
+                "",
+                "回收站",
+                format!("清空回收站，共 {purged} 条"),
+                Local::now().timestamp_millis(),
+            );
             self.write_all()?;
         }
         Ok(purged)
@@ -246,6 +310,15 @@ impl Store {
             return Ok(0);
         }
         let horizon = now_ms - i64::from(keep_days) * 86_400_000;
+        let titles: Vec<String> = self
+            .reminders
+            .iter()
+            .filter(|item| {
+                item.deleted_at_ms
+                    .is_some_and(|deleted_at| deleted_at <= horizon)
+            })
+            .map(|item| item.title.clone())
+            .collect();
         let before = self.reminders.len();
         self.reminders.retain(|item| {
             item.deleted_at_ms
@@ -253,6 +326,13 @@ impl Store {
         });
         let purged = before - self.reminders.len();
         if purged > 0 {
+            self.record_event(
+                HistoryKind::Deleted,
+                "",
+                "回收站",
+                format!("保留期到，自动清除 {} 条：{}", purged, titles.join("、")),
+                now_ms,
+            );
             self.write_all()?;
         }
         Ok(purged)
@@ -355,8 +435,16 @@ impl Store {
         }
         self.backup()?;
         self.reminders = data.reminders;
+        let count = self.reminders.len();
+        self.record_event(
+            HistoryKind::Restored,
+            "",
+            "数据恢复",
+            format!("从备份恢复 {count} 条提醒"),
+            Local::now().timestamp_millis(),
+        );
         self.write_all()?;
-        Ok(self.reminders.len())
+        Ok(count)
     }
 
     /// 指定备份与按天快照的落盘目录；None 退回数据文件同目录。
@@ -1062,5 +1150,71 @@ mod tests {
         assert_eq!(store.empty_trash().unwrap(), 1);
         assert_eq!(store.empty_trash().unwrap(), 0);
         assert!(store.reminders.is_empty());
+    }
+
+    /// 生命周期操作都会在 history 里留下对应事件；只读模式一条也不记。
+    #[test]
+    fn mutations_leave_history_events() {
+        let path = temp_path("history-events");
+        let mut store = Store::open(path.clone());
+        let now = 1_800_000_000_000;
+
+        let mut item = one();
+        item.id = "aaaaaaaa-1111-2222-3333-444444444444".into();
+        let id = item.id.clone();
+        let title = item.title.clone();
+        store.upsert(item).unwrap();
+        store.record_event(HistoryKind::Created, &id, &title, "新建", now);
+        store.acknowledge(&id, now).unwrap();
+        store.complete(&id, now).unwrap();
+        store.delete(&id, now).unwrap();
+        store.restore_deleted(&id, now).unwrap();
+        store.purge(&id).unwrap();
+
+        let kinds: Vec<HistoryKind> = store.history.events.iter().map(|e| e.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                HistoryKind::Created,
+                HistoryKind::Acknowledged,
+                HistoryKind::Completed,
+                HistoryKind::Trashed,
+                HistoryKind::Restored,
+                HistoryKind::Deleted,
+            ],
+            "按时间正序，事件类型与操作一一对应"
+        );
+        assert_eq!(store.history.events[0].title, title);
+        assert!(store.history.events.iter().all(|e| !e.detail.is_empty()));
+
+        // 事件随 history.json 落盘，重新打开还能读到。
+        let reloaded = Store::open(path);
+        assert_eq!(reloaded.history.len(), 6);
+        assert_eq!(
+            reloaded
+                .history
+                .recent(crate::history::HistoryGroup::Handle, 10)
+                .len(),
+            2
+        );
+        assert_eq!(
+            reloaded
+                .history
+                .recent(crate::history::HistoryGroup::Manage, 10)
+                .len(),
+            4
+        );
+    }
+
+    /// 只读模式下不写 history：任何变更入口都被 ensure_writable 拦住，
+    /// 但 record_event 本身也要保证不落盘。
+    #[test]
+    fn read_only_store_skips_history() {
+        let path = temp_path("history-readonly");
+        let mut store = Store::open(path.clone());
+        store.mark_read_only("测试只读");
+        store.record_event(HistoryKind::Created, "id", "标题", "", 1);
+        assert!(store.history.is_empty());
+        assert!(!path.parent().unwrap().join("history.json").exists());
     }
 }

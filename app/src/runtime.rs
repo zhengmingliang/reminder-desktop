@@ -8,7 +8,7 @@ use chrono::Local;
 use reminder_core::validate::{apply_fire, apply_skip, finish_snooze, mark_early_sent};
 use reminder_core::{
     due_reminders, early_reminders, format_point, millis_to_local, next_wake, read_sound,
-    skipped_reminders, DueHit, EarlyHit, Priority, Reminder, Schedule, Store,
+    skipped_reminders, DueHit, EarlyHit, HistoryKind, Priority, Reminder, Schedule, Store,
 };
 use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -506,6 +506,13 @@ fn dispatch_due(store: &Mutex<Store>, tx: &mpsc::Sender<Vec<Notice>>, log: &Logg
             ),
         );
         mark_early_sent(&mut guard.reminders[index], hit.occurrence_ms, now);
+        guard.record_event(
+            HistoryKind::Early,
+            &notice.id,
+            &notice.title,
+            format!("到点前 {} 分钟的提前提醒", hit.early_minutes),
+            now.timestamp_millis(),
+        );
         notices.push(notice);
     }
     for hit in hits {
@@ -525,6 +532,25 @@ fn dispatch_due(store: &Mutex<Store>, tx: &mpsc::Sender<Vec<Notice>>, log: &Logg
         } else {
             apply_fire(&mut guard.reminders[index], hit.occurrence_ms, now);
         }
+        // 触发入账：错过 N 次的补发单独记，稍后到点与正常到点区分开。
+        let detail = if hit.snooze {
+            "稍后到点，再次提醒".to_string()
+        } else if hit.missed > 0 {
+            format!("未运行期间错过 {} 次，补发最近一次", hit.missed)
+        } else {
+            "到点弹出提醒".to_string()
+        };
+        guard.record_event(
+            if hit.missed > 0 && !hit.snooze {
+                HistoryKind::Missed
+            } else {
+                HistoryKind::Fired
+            },
+            &notice.id,
+            &notice.title,
+            detail,
+            now.timestamp_millis(),
+        );
         notices.push(notice);
     }
     if let Err(error) = guard.save() {

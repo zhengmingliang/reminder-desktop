@@ -314,7 +314,9 @@ export component PopupWindow inherits Window {
                                         border-radius: 10px;
                                         border-width: 1px;
                                         horizontal-stretch: 0;
-                                        y: 3px;
+                                        // 跟随标题行实际高度居中，不写死偏移量，
+                                        // 字体度量或缩放变化时仍然对齐。
+                                        cross-axis-self-alignment: center;
                                         background: root.priority-kind == "urgent" ? Theme.prio-urgent-bg : Theme.prio-high-bg;
                                         border-color: root.priority-kind == "urgent" ? Theme.prio-urgent-line : Theme.prio-high-line;
                                         HorizontalLayout {

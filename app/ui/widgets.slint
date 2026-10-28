@@ -8,7 +8,7 @@ import {
     IcGearText2,
     IcSearchPh, IcRepeatPri, IcCheckCircleOk, IcPauseCirclePh, IcChevronLeftText2,
     IcChevronDownText3, IcChevronRightText3, IcCalendarText3, IcCheckOk, IcTrashDanger,
-    IcExternalLinkText2, IcMenuWindow, IcMenuWindowPri, IcMenuPlus, IcMenuClock,
+    IcExternalLinkText2, IcHistoryText2, IcMenuWindow, IcMenuWindowPri, IcMenuPlus, IcMenuClock,
     IcMenuDownload, IcMenuGear, IcMenuPower, IcTitleMinus, IcTitleSquare, IcTitleClose,
 } from "icons.slint";
 
@@ -42,6 +42,7 @@ export component NamedIcon inherits Rectangle {
     if root.icon-name == "check-ok" : IcCheckOk { s: root.s; }
     if root.icon-name == "trash-danger" : IcTrashDanger { s: root.s; }
     if root.icon-name == "external-link-text2" : IcExternalLinkText2 { s: root.s; }
+    if root.icon-name == "history-text2" : IcHistoryText2 { s: root.s; }
     if root.icon-name == "menu-window" : IcMenuWindow { s: root.s; }
     if root.icon-name == "menu-window-pri" : IcMenuWindowPri { s: root.s; }
     if root.icon-name == "menu-plus" : IcMenuPlus { s: root.s; }

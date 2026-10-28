@@ -224,6 +224,13 @@ fn snooze(
         .ok_or_else(|| "这条提醒刚刚被删掉了".to_string())?;
     let title = reminder.title.clone();
     reminder_core::validate::arm_snooze(reminder, minutes, now)?;
+    store.record_event(
+        reminder_core::HistoryKind::Snoozed,
+        &id,
+        &title,
+        format!("命令行稍后 {} 分钟", minutes),
+        now.timestamp_millis(),
+    );
     store.save().map_err(|error| format!("保存失败：{error}"))?;
     println!("「{title}」会在 {} 之后再响", human_minutes(minutes));
     Ok(())
@@ -244,6 +251,21 @@ fn set_enabled_cmd(
         .ok_or_else(|| "这条提醒刚刚被删掉了".to_string())?;
     let title = reminder.title.clone();
     set_enabled(reminder, enabled, now)?;
+    store.record_event(
+        if enabled {
+            reminder_core::HistoryKind::Resumed
+        } else {
+            reminder_core::HistoryKind::Paused
+        },
+        &id,
+        &title,
+        if enabled {
+            "命令行启用"
+        } else {
+            "命令行暂停"
+        },
+        now.timestamp_millis(),
+    );
     store.save().map_err(|error| format!("保存失败：{error}"))?;
     println!("已{}「{title}」", if enabled { "启用" } else { "暂停" });
     Ok(())

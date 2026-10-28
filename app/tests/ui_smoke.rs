@@ -231,3 +231,34 @@ fn undo_banner_count_roundtrips() {
     ui.set_undo_count(0);
     assert_eq!(ui.get_undo_count(), 0);
 }
+
+/// 历史记录页：行结构与筛选属性必须能从 Rust 侧写入并被界面持有，
+/// main-view 也要能切到 history 页（回调是否触发在 glue 的集成路径里验证）。
+#[test]
+fn history_rows_and_filter_reach_the_ui() {
+    let ui = main_window();
+    let rows = vec![HistoryRow {
+        time_text: "10-28 16:16".into(),
+        kind_text: "触发".into(),
+        badge_kind: "neutral".into(),
+        title: "版本发布检查".into(),
+        detail: "到点弹出提醒".into(),
+    }];
+    ui.set_history_rows(ModelRc::new(VecModel::from(rows)));
+    ui.set_history_count("11".into());
+    ui.set_history_filter("trigger".into());
+    ui.set_history_trigger_count("3".into());
+    assert_eq!(ui.get_history_count(), "11");
+    assert_eq!(ui.get_history_filter(), "trigger");
+    assert_eq!(ui.get_history_trigger_count(), "3");
+    assert_eq!(ui.get_history_rows().row_count(), 1);
+    let row = ui.get_history_rows().row_data(0).unwrap();
+    assert_eq!(row.kind_text, "触发");
+    assert_eq!(row.detail, "到点弹出提醒");
+
+    // main-view 能进入历史页并切回概览（页面切换的条件渲染依赖它）。
+    ui.set_main_view("history".into());
+    assert_eq!(ui.get_main_view(), "history");
+    ui.set_main_view("overview".into());
+    assert_eq!(ui.get_main_view(), "overview");
+}

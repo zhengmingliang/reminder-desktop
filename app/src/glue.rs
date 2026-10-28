@@ -14,8 +14,8 @@ use reminder_core::{
     check_sound_file, clamp_backup_interval_minutes, clamp_reminder_cap, clamp_snooze_minutes,
     clamp_trash_keep_days, default_main, default_new, format_point, in_quiet_hours, inspect,
     load_settings, millis_to_local, parse_hotkey, save_settings, settings_path, tag_rgb,
-    valid_hhmm, DndMode, Draft, Hotkey, Kind, PopupScreen, Priority, Reminder, Report, Schedule,
-    SortMode, Status, Store, ThemeMode, DEFAULT_REMINDER_CAP, DEFAULT_SNOOZE_MINUTES,
+    valid_hhmm, DndMode, Draft, HistoryKind, Hotkey, Kind, PopupScreen, Priority, Reminder, Report,
+    Schedule, SortMode, Status, Store, ThemeMode, DEFAULT_REMINDER_CAP, DEFAULT_SNOOZE_MINUTES,
     DEFAULT_TRASH_KEEP_DAYS,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel, Weak};
@@ -170,6 +170,8 @@ struct Session {
     baseline: RefCell<Draft>,
     sound_path: RefCell<String>,
     search: RefCell<String>,
+    /// 历史记录页当前的筛选组（all / trigger / handle / manage）。
+    history_filter: RefCell<String>,
     applying: Cell<bool>,
     pending: RefCell<Option<Nav>>,
     popups: Rc<RefCell<Vec<PopupSlot>>>,
@@ -369,6 +371,7 @@ pub fn run(smoke: bool, after_update: bool, hidden: bool) -> Result<(), String> 
         baseline: RefCell::new(Draft::blank()),
         sound_path: RefCell::new(String::new()),
         search: RefCell::new(String::new()),
+        history_filter: RefCell::new("all".to_string()),
         applying: Cell::new(false),
         pending: RefCell::new(None),
         popups: Rc::new(RefCell::new(Vec::new())),
@@ -976,6 +979,27 @@ fn wire(ui: &MainWindow, session: &Rc<Session>) {
         let session = session.clone();
         move || session.show_todos()
     });
+    ui.on_open_history({
+        let session = session.clone();
+        move || {
+            session.history_filter.borrow_mut().replace_range(.., "all");
+            if let Some(ui) = session.ui.upgrade() {
+                ui.set_history_filter("all".into());
+                ui.set_main_view("history".into());
+            }
+            session.refresh_history();
+        }
+    });
+    ui.on_history_filter_changed({
+        let session = session.clone();
+        move |filter| {
+            session
+                .history_filter
+                .borrow_mut()
+                .replace_range(.., filter.as_str());
+            session.refresh_history();
+        }
+    });
     ui.on_quick_add_accepted({
         let session = session.clone();
         move |text| {
@@ -1305,12 +1329,29 @@ impl Session {
             return;
         };
         let reminder = &mut store.reminders[index];
+        let title = reminder.title.clone();
         let message = if reminder.skip_occurrence_ms.is_some() {
             clear_skip(reminder, now);
+            store.record_event(
+                HistoryKind::Skipped,
+                &id,
+                &title,
+                "取消跳过",
+                now.timestamp_millis(),
+            );
             "已取消跳过".to_string()
         } else {
             match skip_next_occurrence(reminder, now) {
-                Ok(ms) => format!("已跳过 {} 这次", millis_to_local(ms).format("%m-%d %H:%M")),
+                Ok(ms) => {
+                    store.record_event(
+                        HistoryKind::Skipped,
+                        &id,
+                        &title,
+                        format!("跳过 {}", millis_to_local(ms).format("%m-%d %H:%M")),
+                        now.timestamp_millis(),
+                    );
+                    format!("已跳过 {} 这次", millis_to_local(ms).format("%m-%d %H:%M"))
+                }
                 Err(message) => {
                     drop(store);
                     self.toast(&message);
@@ -1492,6 +1533,16 @@ impl Session {
             drop(store);
             self.toast(&error);
             return;
+        }
+        // 编辑不留痕（太吵），只有新建算一条生命周期事件。
+        if previous.is_none() {
+            store.record_event(
+                HistoryKind::Created,
+                &id,
+                &reminder.title,
+                "新建提醒",
+                now.timestamp_millis(),
+            );
         }
         drop(store);
         runtime::poke(&self.wake);
@@ -1724,6 +1775,21 @@ impl Session {
         let title = item.title.clone();
         item.acknowledged_at_ms = if done { Some(now_ms) } else { None };
         item.updated_at_ms = now_ms;
+        store.record_event(
+            if done {
+                HistoryKind::TodoDone
+            } else {
+                HistoryKind::TodoReopened
+            },
+            id,
+            &title,
+            if done {
+                "待办完成"
+            } else {
+                "待办重新打开"
+            },
+            now_ms,
+        );
         if let Err(error) = store.save() {
             self.toast(&error);
             return;
@@ -1788,6 +1854,13 @@ impl Session {
             self.toast(&error);
             return;
         }
+        store.record_event(
+            HistoryKind::Created,
+            &id,
+            &title,
+            "快速添加待办",
+            now.timestamp_millis(),
+        );
         drop(store);
         self.log.log("INFO", &format!("新建待办：{title}"));
         self.refresh_list();
@@ -1817,10 +1890,21 @@ impl Session {
         let now_ms = Local::now().timestamp_millis();
         let mut deleted = 0usize;
         for id in ids {
+            // 先取标题再借可变引用，避免与 record_event 的借用冲突。
+            let title = store
+                .reminders
+                .iter()
+                .find(|item| item.id == *id)
+                .map(|item| item.title.clone());
             if let Some(item) = store.reminders.iter_mut().find(|item| item.id == *id) {
                 if item.deleted_at_ms.is_none() {
                     item.deleted_at_ms = Some(now_ms);
                     deleted += 1;
+                }
+            }
+            if deleted > 0 {
+                if let Some(title) = title {
+                    store.record_event(HistoryKind::Trashed, id, &title, "移入回收站", now_ms);
                 }
             }
         }
@@ -2161,6 +2245,21 @@ impl Session {
                 .iter()
                 .position(|existing| existing.id == item.id)
             {
+                store.record_event(
+                    if enabled {
+                        HistoryKind::Resumed
+                    } else {
+                        HistoryKind::Paused
+                    },
+                    &item.id,
+                    &item.title,
+                    if enabled {
+                        "重新启用"
+                    } else {
+                        "暂停提醒"
+                    },
+                    now.timestamp_millis(),
+                );
                 store.reminders[index] = item;
                 changed += 1;
             }
@@ -2296,8 +2395,32 @@ impl Session {
             return;
         }
         let before = store.reminders.len();
+        let titles: Vec<String> = store
+            .reminders
+            .iter()
+            .filter(|item| ids.contains(&item.id))
+            .map(|item| item.title.clone())
+            .collect();
         store.reminders.retain(|item| !ids.contains(&item.id));
         let purged = before - store.reminders.len();
+        if purged > 0 {
+            store.record_event(
+                HistoryKind::Deleted,
+                "",
+                "回收站",
+                format!(
+                    "彻底删除 {} 条：{}",
+                    purged,
+                    titles
+                        .iter()
+                        .take(5)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join("、")
+                ),
+                Local::now().timestamp_millis(),
+            );
+        }
         let result = if purged > 0 { store.save() } else { Ok(()) };
         drop(store);
         if let Err(error) = result {
@@ -3636,8 +3759,76 @@ impl Session {
         self.dirs.set_vec(entries);
     }
 
+    /// 事件类型到徽标语义色的映射：出错/丢失用危险色，完成类用正常色，其余警告或中性。
+    fn history_badge_kind(kind: reminder_core::HistoryKind) -> &'static str {
+        match kind {
+            reminder_core::HistoryKind::Missed | reminder_core::HistoryKind::Deleted => "danger",
+            reminder_core::HistoryKind::Completed
+            | reminder_core::HistoryKind::TodoDone
+            | reminder_core::HistoryKind::Restored => "ok",
+            reminder_core::HistoryKind::Snoozed
+            | reminder_core::HistoryKind::Skipped
+            | reminder_core::HistoryKind::Trashed => "warn",
+            _ => "neutral",
+        }
+    }
+
+    /// 组计数（页头 chip 与总数显示用）。
+    fn history_group_count(
+        store: &reminder_core::Store,
+        group: reminder_core::HistoryGroup,
+    ) -> usize {
+        store
+            .history
+            .events
+            .iter()
+            .filter(|event| event.kind.group() == group)
+            .count()
+    }
+
+    /// 刷新历史记录页的行模型与计数；筛选状态从 history_filter 读。
+    fn refresh_history(&self) {
+        let Some(ui) = self.ui.upgrade() else {
+            return;
+        };
+        let now = Local::now();
+        let store = lock_store(&self.store);
+        let filter = reminder_core::HistoryGroup::from_filter(&self.history_filter.borrow());
+        let events = store.history.recent(filter, 400);
+        let rows: Vec<HistoryRow> = events
+            .iter()
+            .map(|event| HistoryRow {
+                time_text: event.time_text(now).into(),
+                kind_text: event.kind.label().into(),
+                badge_kind: Self::history_badge_kind(event.kind).into(),
+                title: event.title.clone().into(),
+                detail: event.detail.clone().into(),
+            })
+            .collect();
+        ui.set_history_rows(ModelRc::new(VecModel::from(rows)));
+        ui.set_history_count(store.history.len().to_string().into());
+        ui.set_history_trigger_count(
+            Self::history_group_count(&store, reminder_core::HistoryGroup::Trigger)
+                .to_string()
+                .into(),
+        );
+        ui.set_history_handle_count(
+            Self::history_group_count(&store, reminder_core::HistoryGroup::Handle)
+                .to_string()
+                .into(),
+        );
+        ui.set_history_manage_count(
+            Self::history_group_count(&store, reminder_core::HistoryGroup::Manage)
+                .to_string()
+                .into(),
+        );
+    }
+
     fn refresh_list(&self) {
         self.update_tip();
+        // 历史计数随列表刷新一起走：任何一次增删改都会在这里体现，
+        // 行模型本身很轻（上限 400 行），直接重建即可。
+        self.refresh_history();
         let Some(ui) = self.ui.upgrade() else {
             return;
         };
@@ -3906,15 +4097,30 @@ impl Session {
                 is_next: entry.is_next,
             })
             .collect();
-        let record_list: Vec<RecordRow> = reminder_core::recent_records(&active, now)
-            .iter()
-            .map(|entry| RecordRow {
-                time_text: entry.time_text.clone().into(),
-                title: entry.title.clone().into(),
-                badge_text: entry.status.clone().into(),
-                badge_kind: entry.kind.clone().into(),
-            })
-            .collect();
+        // 概览「最近记录」优先取历史日志（覆盖全生命周期）；
+        // 老用户还没有 history.json 时退回旧算法，用最近触发时间凑几条。
+        let history_recent = store.history.recent(reminder_core::HistoryGroup::All, 4);
+        let record_list: Vec<RecordRow> = if history_recent.is_empty() {
+            reminder_core::recent_records(&active, now)
+                .iter()
+                .map(|entry| RecordRow {
+                    time_text: entry.time_text.clone().into(),
+                    title: entry.title.clone().into(),
+                    badge_text: entry.status.clone().into(),
+                    badge_kind: entry.kind.clone().into(),
+                })
+                .collect()
+        } else {
+            history_recent
+                .iter()
+                .map(|event| RecordRow {
+                    time_text: event.time_text(now).into(),
+                    title: event.title.clone().into(),
+                    badge_text: event.kind.label().into(),
+                    badge_kind: Self::history_badge_kind(event.kind).into(),
+                })
+                .collect()
+        };
         drop(store);
         // 选中行的纵向偏移要跟着最终列表走：条目增删、筛选变化都会让它挪位。
         let selected_offset = if keep.is_empty() {
@@ -4946,6 +5152,19 @@ impl Session {
             .map(|reminder| arm_snooze(reminder, minutes, Local::now()));
         match outcome {
             Some(Ok(())) => {
+                let title = store
+                    .reminders
+                    .iter()
+                    .find(|item| item.id == reminder_id)
+                    .map(|item| item.title.clone())
+                    .unwrap_or_default();
+                store.record_event(
+                    HistoryKind::Snoozed,
+                    reminder_id,
+                    &title,
+                    format!("稍后 {minutes} 分钟后再次提醒"),
+                    Local::now().timestamp_millis(),
+                );
                 if let Err(error) = store.save() {
                     self.log.log("ERROR", &format!("稍后提醒保存失败：{error}"));
                 }
@@ -4984,6 +5203,7 @@ impl Session {
         let count = store.reminders.len();
         match build_reminder_mapped(&draft, None, now, count, cap) {
             Ok(reminder) => {
+                let title = reminder.title.clone();
                 if let Err(error) = store.upsert(reminder) {
                     drop(store);
                     self.log
@@ -4991,6 +5211,13 @@ impl Session {
                     self.toast("稍后提醒没有排上");
                     return;
                 }
+                store.record_event(
+                    HistoryKind::Created,
+                    "",
+                    &title,
+                    format!("立即弹窗 · 稍后 {minutes} 分钟"),
+                    now.timestamp_millis(),
+                );
                 drop(store);
                 runtime::poke(&self.wake);
                 self.refresh_list();
@@ -5089,6 +5316,13 @@ impl Session {
             self.toast(&error);
             return;
         }
+        store.record_event(
+            HistoryKind::Created,
+            &reminder.id,
+            &reminder.title,
+            "快速创建",
+            now.timestamp_millis(),
+        );
         drop(store);
         runtime::poke(&self.wake);
         self.refresh_list();
@@ -5458,14 +5692,20 @@ impl Session {
         {
             let mut store = lock_store(&self.store);
             let cap = self.reminder_cap.get() as usize;
+            let now_ms = Local::now().timestamp_millis();
             for reminder in reminders {
                 if store.active_count() >= cap {
                     self.log.log("WARN", "命令行添加被拒：提醒数量已达上限");
                     self.toast("提醒数量已达上限，命令行添加失败");
                     break;
                 }
+                let id = reminder.id.clone();
+                let title = reminder.title.clone();
                 match store.upsert(reminder) {
-                    Ok(()) => added += 1,
+                    Ok(()) => {
+                        store.record_event(HistoryKind::Created, &id, &title, "命令行添加", now_ms);
+                        added += 1;
+                    }
                     Err(error) => self
                         .log
                         .log("WARN", &format!("命令行提醒保存失败：{error}")),

@@ -5,6 +5,7 @@ pub mod action;
 pub mod audio;
 pub mod cli;
 pub mod cmd;
+pub mod history;
 pub mod hotkey;
 pub mod ics;
 pub mod instant;
@@ -25,6 +26,7 @@ pub use cmd::{
     format_detail, format_row, move_selection, parse_command, parse_snooze_arg, resolve_in_all,
     resolve_target, short_id, title_of, visible_reminders, Command,
 };
+pub use history::{HistoryEvent, HistoryGroup, HistoryKind, HistoryLog, HISTORY_CAP};
 pub use hotkey::{default_main, default_new, from_text as hotkey_from_text, parse_hotkey, Hotkey};
 pub use ics::{from_ics, ImportReport};
 pub use model::{
