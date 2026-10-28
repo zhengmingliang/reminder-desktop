@@ -119,31 +119,32 @@ export component IcTitleClose inherits IconBase {
     source: @image-url("../assets/icons/close-title.png");
 }
 
-// 托盘菜单固定配色（设计稿示意：#2B3844 / #0B5A54 / #667583 / #B42318）。
+// 托盘菜单图标。菜单背景是 Theme.surface（跟随主题），图标也跟着换：
+// 深色下用 -dark 变体（照 theme.slint 深色令牌重着色而来），别再用固定浅色。
 export component IcMenuWindow inherits IconBase {
-    source: @image-url("../assets/icons/window-menu.png");
+    source: Theme.dark ? @image-url("../assets/icons/window-menu-dark.png") : @image-url("../assets/icons/window-menu.png");
 }
 
 export component IcMenuWindowPri inherits IconBase {
-    source: @image-url("../assets/icons/window-menu-pri.png");
+    source: Theme.dark ? @image-url("../assets/icons/window-menu-pri-dark.png") : @image-url("../assets/icons/window-menu-pri.png");
 }
 
 export component IcMenuPlus inherits IconBase {
-    source: @image-url("../assets/icons/plus-menu.png");
+    source: Theme.dark ? @image-url("../assets/icons/plus-menu-dark.png") : @image-url("../assets/icons/plus-menu.png");
 }
 
 export component IcMenuClock inherits IconBase {
-    source: @image-url("../assets/icons/clock-menu.png");
+    source: Theme.dark ? @image-url("../assets/icons/clock-menu-dark.png") : @image-url("../assets/icons/clock-menu.png");
 }
 
 export component IcMenuDownload inherits IconBase {
-    source: @image-url("../assets/icons/download-menu.png");
+    source: Theme.dark ? @image-url("../assets/icons/download-menu-dark.png") : @image-url("../assets/icons/download-menu.png");
 }
 
 export component IcMenuGear inherits IconBase {
-    source: @image-url("../assets/icons/gear-menu.png");
+    source: Theme.dark ? @image-url("../assets/icons/gear-menu-dark.png") : @image-url("../assets/icons/gear-menu.png");
 }
 
 export component IcMenuPower inherits IconBase {
-    source: @image-url("../assets/icons/power-danger.png");
+    source: Theme.dark ? @image-url("../assets/icons/power-danger-dark.png") : @image-url("../assets/icons/power-danger.png");
 }
