@@ -116,14 +116,18 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig1-dev libasound2-dev libxkbcommon-dev libwayland-dev
+          sudo apt-get install -y pkg-config libfontconfig1-dev libasound2-dev libxkbcommon-dev libwayland-dev rpm
 
       - name: Package installer
         id: pkg
         shell: bash
         run: |
           case "${{ matrix.os }}" in
-              linux)   ./packaging/linux-deb.sh "$VERSION" ;;
+              linux)
+                  ./packaging/linux-deb.sh "$VERSION"
+                  ./packaging/linux-rpm.sh "$VERSION"
+                  ./packaging/package.sh "$VERSION"
+                  ;;
               macos)   ./packaging/macos-dmg.sh "$VERSION" ;;
               windows) ./packaging/windows-installer.sh "$VERSION" ;;
               *)
@@ -135,9 +139,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: |
-            ${{ steps.pkg.outputs.archive }}
-            ${{ steps.pkg.outputs.sha }}
+          path: dist/*
           if-no-files-found: error
 
   release:
@@ -166,7 +168,10 @@ jobs:
 
           - **Windows**：\`reminder-desktop-<版本>-windows-x86_64-setup.exe\` / \`reminder-desktop-<版本>-windows-aarch64-setup.exe\`，NSIS 安装程序，装到用户目录，不需要管理员权限。SmartScreen 提示时点「仍要运行」。
           - **macOS**：\`reminder-desktop-<版本>-macos-x86_64.dmg\` / \`reminder-desktop-<版本>-macos-aarch64.dmg\`，打开后把「桌面提醒」拖进 Applications。未公证，首次打开在「访达」里右键 → 打开；或执行 \`xattr -d com.apple.quarantine /Applications/桌面提醒.app\`。
-          - **Linux**：\`reminder-desktop_<版本>_amd64.deb\` / \`reminder-desktop_<版本>_arm64.deb\`，用 \`sudo apt install ./<文件名>\` 安装，依赖会自动补齐。
+          - **Linux**：
+            - Debian/Ubuntu：\`reminder-desktop_<版本>_amd64.deb\` / \`reminder-desktop_<版本>_arm64.deb\`，用 \`sudo apt install ./<文件名>\` 安装，依赖会自动补齐。
+            - Fedora/RHEL：\`reminder-desktop-<版本>-1.x86_64.rpm\` / \`reminder-desktop-<版本>-1.aarch64.rpm\`，用 \`sudo dnf install ./<文件名>\`（或 \`sudo rpm -i ./<文件名>\`）安装。
+            - 免安装：\`reminder-desktop-<版本>-linux-x86_64.tar.gz\` / \`reminder-desktop-<版本>-linux-aarch64.tar.gz\`，解压后直接运行其中的 \`reminder-desktop\`（需要系统已有 fontconfig / alsa 运行库）。
 
           每个安装包旁边是同名的 \`.sha256\` 校验文件。
           EOF

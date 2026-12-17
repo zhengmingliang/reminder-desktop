@@ -151,6 +151,7 @@ Linux 运行时需要 `libfontconfig`、`libasound`、`libxkbcommon`、`libxcb`�
 - `packaging/package.sh`：压缩包（Linux / macOS 出 `.tar.gz`，Windows 出 `.zip`），带 sha256；给了 macOS / Windows 签名凭据就顺手签名公证
 - `packaging/deb.sh`：Debian / Ubuntu 的 `.deb` 安装包（二进制 + 桌面入口 + 图标落到 `/usr/share`）。依赖只声明直接链接的 `libasound2 / libc6 / libfontconfig1 / libfreetype6`，其余由 apt 沿依赖闭包装上；脚本会用 ldd 断言清单与二进制一致，新增动态库时会拒绝打包。产出未签名包，签名需要维护者的 GPG 密钥（`debsign`），不在脚本范围内
 - `packaging/linux-deb.sh`：带版本号参数的 `.deb` 打包脚本，供 Release 工作流使用
+- `packaging/linux-rpm.sh`：带版本号参数的 `.rpm` 打包脚本（Fedora/RHEL/Rocky 等），供 Release 工作流使用；第二个参数可传入已构建的二进制，用于补打历史版本
 - `packaging/macos-dmg.sh`：macOS `.dmg`（仅 macOS 本机；图标由 `app/assets/icon-128.png` 生成）
 - `packaging/windows-installer.sh`：Windows NSIS 安装程序（仅 Windows 的 Git Bash；装到用户目录，不需要管理员权限）
 
@@ -160,7 +161,7 @@ GitHub Actions 工作流：
 - **Release**（`release.yml`）：手动运行，填写版本号（留空取 `app/Cargo.toml`）与可选的源码 `ref`（分支 / 标签 / 提交，留空取触发工作流的分支）。并行构建六个平台的安装包并创建 GitHub Release，自动建 `vX.Y.Z` 标签指向源码提交：
   - Windows：`reminder-desktop-<版本>-windows-x86_64-setup.exe` / `-windows-aarch64-setup.exe`
   - macOS：`reminder-desktop-<版本>-macos-x86_64.dmg` / `-macos-aarch64.dmg`
-  - Linux：`reminder-desktop_<版本>_amd64.deb` / `reminder-desktop_<版本>_arm64.deb`
+  - Linux：`reminder-desktop_<版本>_amd64.deb` / `reminder-desktop_<版本>_arm64.deb`（Debian/Ubuntu）、`reminder-desktop-<版本>-1.x86_64.rpm` / `reminder-desktop-<版本>-1.aarch64.rpm`（Fedora/RHEL）、`reminder-desktop-<版本>-linux-x86_64.tar.gz` / `reminder-desktop-<版本>-linux-aarch64.tar.gz`（免安装，解压即运行）
 
   补打历史版本时填 `ref`；构建时会用触发工作流这一版的 `packaging/` 覆盖源码里较旧的打包脚本。如果目标提交与触发分支之间改过 `.github/workflows/`，内置 `GITHUB_TOKEN` 没有跨工作流建标签的权限，需要在仓库 Secrets 里配一个带 `workflow` 权限的 `RELEASE_TOKEN`（PAT）。安装包未签名：Windows 的 SmartScreen 选「仍要运行」，macOS 首次打开在「访达」里右键 → 打开。
 

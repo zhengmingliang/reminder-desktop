@@ -9,7 +9,11 @@ set -euo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
-version=$(awk -F '"' '/^version = / { print $2; exit }' app/Cargo.toml)
+version="${1:-}"
+if [[ -z "$version" ]]; then
+    version=$(awk -F '"' '/^version = / { print $2; exit }' app/Cargo.toml)
+fi
+version="${version#v}"
 if [[ -z "$version" ]]; then
     echo "无法从 app/Cargo.toml 读到版本号" >&2
     exit 1
