@@ -199,7 +199,9 @@ impl Draft {
             tag: String::new(),
             priority: Priority::Normal,
             max_snooze: String::new(),
-            action_kind: String::new(),
+            // 必须和表单回读的写法一致（kind_name(0) 也是 "none"），否则空白表单
+            // 会被当成「改过」：一打开程序就标记未保存，点任何一条都弹放弃提示。
+            action_kind: "none".into(),
             action_value: String::new(),
             action_workdir: String::new(),
             start_date: String::new(),
@@ -440,6 +442,20 @@ pub fn now_ms(now: DateTime<Local>) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 空白草稿的每个字段都必须和界面表单回读的值一致，否则刚打开程序或
+    /// 刚切到新建页就会被判成「有未保存的修改」，点列表条目就弹放弃提示。
+    #[test]
+    fn blank_draft_matches_form_defaults() {
+        let blank = Draft::blank();
+        assert_eq!(blank.action_kind, "none");
+        assert_eq!(blank.kind, Kind::Delay);
+        assert_eq!(blank.minutes, "1");
+        assert_eq!(blank.priority, Priority::Normal);
+        assert!(blank.sound_enabled);
+        assert!(blank.enabled);
+        assert_eq!(blank.id, None);
+    }
 
     /// 标签取色：同样文本永远得到同一个颜色，没有标签就不给颜色。
     #[test]

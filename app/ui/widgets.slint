@@ -323,11 +323,13 @@ export component Field inherits Rectangle {
     // 单行输入里按回车（快速添加用它分流待办/提醒）。
     callback accepted(string);
 
-    property <bool> focused: field-a.has-focus || field-b.has-focus;
+    property <bool> focused: field-a.has-focus || field-b.has-focus || multiline-input.has-focus;
     property <length> text-x: root.icon-name == "" ? root.pad-left : 34px;
+    // 多行输入按光标移动自动滚动的行高（TextEditBase 里写死 20px，这里随字号走）。
+    property <length> line-height: ceil(root.font-size / 1px * 1.45) * 1px;
 
     public function take-focus() {
-        if root.mono { field-b.focus(); } else { field-a.focus(); }
+        if root.multiline { multiline-input.focus(); } else if root.mono { field-b.focus(); } else { field-a.focus(); }
     }
 
     height: field-height;
@@ -359,16 +361,76 @@ export component Field inherits Rectangle {
         y: 6px;
         width: parent.width - self.x - root.pad-right;
         height: parent.height - 12px;
-        visible: !root.mono;
-        vertical-alignment: root.multiline ? top : center;
+        visible: !root.mono && !root.multiline;
+        vertical-alignment: center;
         font-size: root.font-size;
         color: Theme.text;
-        single-line: !root.multiline;
-        wrap: root.multiline ? word-wrap : no-wrap;
+        single-line: true;
+        wrap: no-wrap;
         read-only: root.read-only;
         text <=> root.text;
         edited => { root.edited(self.text); }
         accepted => { root.accepted(self.text); }
+    }
+
+    // 多行输入：固定高度的框里放一个可滚动视口。Slint 的 TextInput 自己不会滚动，
+    // 超出框高的行会被裁掉；这里用 Flickable 容纳全文高度，滚轮和光标移动都能
+    // 看到后面的内容（光标移动由 cursor-position-changed 把视口滚过去）。
+    multiline-area := Rectangle {
+        x: root.text-x;
+        y: 6px;
+        width: parent.width - self.x - root.pad-right;
+        height: parent.height - 12px;
+        visible: root.multiline && !root.mono;
+        clip: true;
+
+        multiline-scroll := Flickable {
+            width: parent.width;
+            height: parent.height;
+            interactive: false;
+            mouse-drag-pan-enabled: false;
+            content-width: self.width;
+            content-height: max(self.height, multiline-input.preferred-height);
+
+            multiline-input := TextInput {
+                vertical-alignment: top;
+                font-size: root.font-size;
+                color: Theme.text;
+                single-line: false;
+                wrap: word-wrap;
+                read-only: root.read-only;
+                text <=> root.text;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+                cursor-position-changed(cpos) => {
+                    if (cpos.y + multiline-scroll.content-y < 0px) {
+                        multiline-scroll.content-y = min(
+                            0px,
+                            multiline-scroll.height - cpos.y - root.line-height,
+                            max(multiline-scroll.height - multiline-input.height, -cpos.y),
+                        );
+                    } else if (cpos.y + multiline-scroll.content-y > multiline-scroll.height - root.line-height) {
+                        multiline-scroll.content-y = min(
+                            0px,
+                            max(
+                                multiline-scroll.height - multiline-input.height,
+                                multiline-scroll.height - cpos.y - root.line-height,
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+
+        // 细滚动条：只在正文超过框高时出现，提示后面还有内容。
+        if multiline-scroll.content-height > multiline-scroll.height + 1px : Rectangle {
+            x: parent.width - 6px;
+            width: 3px;
+            height: max(18px, parent.height * multiline-scroll.height / multiline-scroll.content-height);
+            y: (parent.height - self.height) * (-multiline-scroll.content-y / (multiline-scroll.content-height - multiline-scroll.height));
+            border-radius: 1.5px;
+            background: Theme.line2;
+        }
     }
 
     field-b := TextInput {
