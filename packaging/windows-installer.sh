@@ -16,13 +16,22 @@ if [[ -z "$version" ]]; then
     exit 1
 fi
 
-host_arch="${PROCESSOR_ARCHITECTURE:-$(uname -m)}"
-case "$host_arch" in
-    AMD64|x86_64|amd64) win_arch=x86_64 ;;
-    ARM64|arm64|aarch64) win_arch=aarch64 ;;
+# 产物架构以 rustc 的 host triple 为准：Windows 11 ARM runner 里的 Git Bash
+# 可能仍是 x64 进程，PROCESSOR_ARCHITECTURE / uname -m 会误报成 x86_64。
+rust_host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+case "$rust_host" in
+    x86_64-*) win_arch=x86_64 ;;
+    aarch64-*) win_arch=aarch64 ;;
     *)
-        echo "不支持的架构:$host_arch" >&2
-        exit 1
+        host_arch="${PROCESSOR_ARCHITECTURE:-$(uname -m)}"
+        case "$host_arch" in
+            AMD64|x86_64|amd64) win_arch=x86_64 ;;
+            ARM64|arm64|aarch64) win_arch=aarch64 ;;
+            *)
+                echo "不支持的架构:$host_arch" >&2
+                exit 1
+                ;;
+        esac
         ;;
 esac
 
