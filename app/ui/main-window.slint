@@ -890,6 +890,8 @@ export component MainWindow inherits Window {
     in-out property <int> form-action-kind: 0;
     in-out property <string> form-action-value: "";
     in-out property <string> form-action-workdir: "";
+    // 附加动作是否在到期时自动执行（不用在弹窗里再点一下）。
+    in-out property <bool> form-action-auto: false;
     in-out property <string> action-error: "";
     // 当前草稿标签对应的颜色，表单里的小圆点用；没有标签时是全透明。
     in-out property <color> tag-color: #00000000;
@@ -2890,7 +2892,7 @@ export component MainWindow inherits Window {
                                                         horizontal-stretch: 0;
                                                     }
                                                     Text {
-                                                        text: "（可选，弹窗上多一个按钮，点一下才执行）";
+                                                        text: "（可选，默认弹窗里点一下执行；也可开启自动执行）";
                                                         font-size: 13px;
                                                         color: Theme.text3;
                                                         horizontal-stretch: 0;
@@ -2949,6 +2951,24 @@ export component MainWindow inherits Window {
                                                     edited(t) => {
                                                         root.dirty = true;
                                                         root.draft-edited();
+                                                    }
+                                                }
+                                                if root.form-action-kind != 0 : HorizontalLayout {
+                                                    height: 24px;
+                                                    spacing: 8px;
+                                                    Toggle {
+                                                        checked <=> root.form-action-auto;
+                                                        toggled => {
+                                                            root.dirty = true;
+                                                            root.draft-edited();
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: "到期时自动执行（不用在弹窗里点一下）";
+                                                        font-size: 13px;
+                                                        color: Theme.text2;
+                                                        vertical-alignment: center;
+                                                        horizontal-stretch: 1;
                                                     }
                                                 }
                                                 if root.action-error != "" : ErrorText {

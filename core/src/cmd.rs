@@ -376,7 +376,12 @@ pub fn format_detail(reminder: &Reminder, now: DateTime<Local>) -> String {
         out.push_str(&format!("稍后：还能 {left} 次\n"));
     }
     if let Some(action) = &reminder.action {
-        out.push_str(&format!("附加动作：{}\n", action.log_text()));
+        let mode = if reminder.action_auto {
+            "（到期自动执行）"
+        } else {
+            ""
+        };
+        out.push_str(&format!("附加动作：{}{mode}\n", action.log_text()));
     }
     out.trim_end().to_string()
 }

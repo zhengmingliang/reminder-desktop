@@ -172,6 +172,8 @@ pub struct Draft {
     pub action_value: String,
     /// 命令的工作目录（仅 command 用），空表示当前目录。
     pub action_workdir: String,
+    /// 附加动作是否在到期时自动执行；false 表示要在弹窗里点一下才执行。
+    pub action_auto: bool,
     /// 待办的开始日期（YYYY-MM-DD），空表示不定。
     pub start_date: String,
     /// 待办的截止日期（YYYY-MM-DD），空表示没有期限。
@@ -204,6 +206,7 @@ impl Draft {
             action_kind: "none".into(),
             action_value: String::new(),
             action_workdir: String::new(),
+            action_auto: false,
             start_date: String::new(),
             due_date: String::new(),
         }
@@ -268,6 +271,9 @@ pub struct Reminder {
     /// 到期时可以在弹窗上顺手做的一件事（打开网址 / 文件 / 跑命令）。None 表示什么都不做。
     #[serde(default)]
     pub action: Option<ReminderAction>,
+    /// 附加动作是否在到期时自动执行（无需在弹窗里点一下）。老数据默认手动点击。
+    #[serde(default)]
+    pub action_auto: bool,
 }
 
 impl Reminder {
@@ -371,6 +377,7 @@ impl Reminder {
                 }
                 _ => String::new(),
             },
+            action_auto: self.action_auto && self.action.is_some(),
             start_date,
             due_date,
         }
@@ -454,6 +461,7 @@ mod tests {
         assert_eq!(blank.priority, Priority::Normal);
         assert!(blank.sound_enabled);
         assert!(blank.enabled);
+        assert!(!blank.action_auto);
         assert_eq!(blank.id, None);
     }
 
@@ -536,10 +544,12 @@ mod tests {
         });
         let reminder: Reminder = serde_json::from_value(raw).unwrap();
         assert_eq!(reminder.action, None);
+        assert!(!reminder.action_auto);
         let draft = reminder.to_draft();
         assert_eq!(draft.action_kind, "none");
         assert_eq!(draft.action_value, "");
         assert_eq!(draft.action_workdir, "");
+        assert!(!draft.action_auto);
     }
 
     /// 动作在 draft 与 reminder 之间来回转换时不丢信息。
@@ -554,6 +564,7 @@ mod tests {
         draft.action_kind = "command".into();
         draft.action_value = "./scripts/daily.sh".into();
         draft.action_workdir = "/srv/app".into();
+        draft.action_auto = true;
         // 工作目录要真实存在才通过校验。
         draft.action_workdir = std::env::temp_dir().to_string_lossy().to_string();
         let reminder = crate::build_reminder(&draft, None, now, 0).unwrap();
@@ -564,10 +575,12 @@ mod tests {
                 workdir: Some(draft.action_workdir.clone()),
             })
         );
+        assert!(reminder.action_auto);
         let back = reminder.to_draft();
         assert_eq!(back.action_kind, "command");
         assert_eq!(back.action_value, "./scripts/daily.sh");
         assert_eq!(back.action_workdir, draft.action_workdir);
+        assert!(back.action_auto);
     }
 
     /// 老版本 reminders.json 没有 tag 字段，读进来应是不分类。

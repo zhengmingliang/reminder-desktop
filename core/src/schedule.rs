@@ -1164,6 +1164,7 @@ mod tests {
             priority: Priority::Normal,
             max_snooze: None,
             action: None,
+            action_auto: false,
         }
     }
 

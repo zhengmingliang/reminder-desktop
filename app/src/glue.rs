@@ -1274,6 +1274,7 @@ impl Session {
         ui.set_form_action_kind(reminder_core::kind_name_to_index(&draft.action_kind));
         ui.set_form_action_value(draft.action_value.clone().into());
         ui.set_form_action_workdir(draft.action_workdir.clone().into());
+        ui.set_form_action_auto(draft.action_auto);
         ui.set_sound_label(sound_label(&self.sound_path.borrow()).into());
         ui.set_delete_enabled(self.loaded.borrow().is_some());
         ui.set_editor_heading(
@@ -1401,6 +1402,7 @@ impl Session {
             action_kind: reminder_core::kind_name(ui.get_form_action_kind()).to_string(),
             action_value: ui.get_form_action_value().to_string(),
             action_workdir: ui.get_form_action_workdir().to_string(),
+            action_auto: ui.get_form_action_auto(),
         }
     }
 
@@ -4195,6 +4197,44 @@ impl Session {
                 }
             }
         }
+        // 到期自动执行：只对真正要弹出的这批通知执行一次。勿扰时段的非紧急提醒
+        // 不自动执行（静音弹窗虽然照弹，但开浏览器/跑命令的动静会直接带进深夜），
+        // 保留按钮让用户手动点；只记录模式、预览、提前提醒、稍后再次提醒都不走这里。
+        for notice in &mut notices {
+            if !notice.action_auto || notice.action_auto_result.is_some() {
+                continue;
+            }
+            let Some(action) = notice.action.as_ref() else {
+                continue;
+            };
+            if quiet && !notice.urgent {
+                notice.action_auto = false;
+                let extra = "勿扰时段，附加动作没有自动执行；需要的话点一下按钮。";
+                if notice.note.is_empty() {
+                    notice.note = extra.to_string();
+                } else {
+                    notice.note.push('\n');
+                    notice.note.push_str(extra);
+                }
+                self.log.log(
+                    "INFO",
+                    &format!("勿扰时段跳过自动执行附加动作 id={}", notice.id),
+                );
+                continue;
+            }
+            let result = crate::action::run(action, &self.log);
+            match &result {
+                Ok(message) => self.log.log(
+                    "INFO",
+                    &format!("到期自动执行附加动作 id={}：{message}", notice.id),
+                ),
+                Err(error) => self.log.log(
+                    "WARN",
+                    &format!("到期自动执行附加动作失败 id={}：{error}", notice.id),
+                ),
+            }
+            notice.action_auto_result = Some(result);
+        }
         // 先记下补发过的「错过」提醒，概览上给一个「补看」入口。
         let missed: Vec<Notice> = notices
             .iter()
@@ -4341,7 +4381,8 @@ impl Session {
                 dismiss_popup(&popups, id, true);
             }
         });
-        // 附加动作：点一下才执行，执行结果写日志，并原地更新按钮旁的状态。
+        // 附加动作：手动点按钮执行时写入日志，并原地更新按钮旁的状态。
+        // 「到期自动执行」在 show_notices 里已经先跑过了，这里备一个手动重试入口。
         popup.on_run_action({
             let action = notice.action.clone();
             let log = self.log.clone();
@@ -5513,6 +5554,9 @@ impl Session {
                 urgent: reminder.priority.breaks_dnd(),
                 snooze_left: reminder.snooze_remaining(),
                 action: reminder.action.clone(),
+                // 预览只展示效果，绝不自动执行；按钮仍可手动点一下看结果。
+                action_auto: reminder.action_auto,
+                action_auto_result: None,
                 instant: false,
             },
             // 预览弹窗不是真提醒：绝不安排系统通知兜底。
@@ -5807,6 +5851,8 @@ fn inbox_summary_notice(model: &VecModel<InboxRow>) -> Option<Notice> {
         urgent: false,
         snooze_left: None,
         action: None,
+        action_auto: false,
+        action_auto_result: None,
         instant: false,
     })
 }
@@ -6977,10 +7023,31 @@ fn apply_notice_fields(
     // 立即弹窗背后没有已存的提醒，没有可完成的对象。
     popup.set_can_complete(!notice.instant);
     if let Some(action) = &notice.action {
-        popup.set_action_label(action.button_label().into());
-        popup.set_action_text(
-            format!("点一下会{}：{}", action.button_label(), action.summary()).into(),
-        );
+        match &notice.action_auto_result {
+            // 自动执行成功：按钮收起来，直接显示结果，避免再点一次重复执行。
+            Some(Ok(message)) => {
+                popup.set_action_label("".into());
+                popup.set_action_text(format!("已自动执行：{message}").into());
+            }
+            // 自动执行失败：保留按钮让用户手动重试，并把失败原因写清楚。
+            Some(Err(error)) => {
+                popup.set_action_label(action.button_label().into());
+                popup.set_action_text(format!("自动执行失败：{error}").into());
+            }
+            None => {
+                popup.set_action_label(action.button_label().into());
+                let text = if notice.action_auto {
+                    format!(
+                        "已开启到期自动执行；也可点一下{}：{}",
+                        action.button_label(),
+                        action.summary()
+                    )
+                } else {
+                    format!("点一下会{}：{}", action.button_label(), action.summary())
+                };
+                popup.set_action_text(text.into());
+            }
+        }
     } else {
         popup.set_action_label("".into());
         popup.set_action_text("".into());
@@ -7034,6 +7101,8 @@ fn instant_notice(title: &str, body: &str, snooze: bool, snooze_count: u32) -> N
         urgent: false,
         snooze_left: None,
         action: None,
+        action_auto: false,
+        action_auto_result: None,
         instant: true,
     }
 }
@@ -7503,6 +7572,40 @@ mod instant_popup_fields {
         );
     }
 
+    /// 到期自动执行在弹窗上的三种显示：成功收起按钮、失败保留按钮可重试、未执行显示提示。
+    #[test]
+    fn popup_reflects_auto_action_states() {
+        i_slint_backend_testing::init_no_event_loop();
+        let popup = PopupWindow::new().expect("弹窗应能构造");
+        let mut notice = instant_notice("跑日报", "", false, 0);
+        notice.action = Some(reminder_core::ReminderAction::OpenUrl {
+            url: "https://example.com".into(),
+        });
+        notice.action_auto = true;
+
+        notice.action_auto_result = Some(Ok("已在浏览器里打开".into()));
+        apply_notice_fields(&popup, &notice, 10, 5, 1);
+        assert_eq!(
+            popup.get_action_label().as_str(),
+            "",
+            "已自动执行就不该再给按钮"
+        );
+        assert!(popup.get_action_text().contains("已自动执行"));
+        assert!(popup.get_action_text().contains("浏览器"));
+
+        notice.action_auto_result = Some(Err("无法启动 xdg-open".into()));
+        apply_notice_fields(&popup, &notice, 10, 5, 1);
+        assert_eq!(popup.get_action_label().as_str(), "打开网址");
+        assert!(popup.get_action_text().contains("自动执行失败"));
+        assert!(popup.get_action_text().contains("xdg-open"));
+
+        notice.action_auto_result = None;
+        apply_notice_fields(&popup, &notice, 10, 5, 1);
+        assert_eq!(popup.get_action_label().as_str(), "打开网址");
+        assert!(popup.get_action_text().contains("到期自动执行"));
+        assert!(popup.get_action_text().contains("https://example.com"));
+    }
+
     /// 快速添加分流：带时间档走提醒，纯文字走待办；标题里的时间档要被剥掉。
     #[test]
     fn quick_input_routes_by_trailing_token() {
@@ -7741,6 +7844,8 @@ mod instant_popup_fields {
             urgent,
             snooze_left: None,
             action: None,
+            action_auto: false,
+            action_auto_result: None,
             instant: false,
         };
         // 一条紧急 + 两条非紧急：两条非紧急的必须进 recorded。

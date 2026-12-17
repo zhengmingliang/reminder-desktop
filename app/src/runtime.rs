@@ -41,6 +41,10 @@ pub struct Notice {
     pub snooze_left: Option<u32>,
     /// 到期时可以顺手做的一件事；None 表示弹窗上不出现动作按钮。
     pub action: Option<reminder_core::ReminderAction>,
+    /// 这条提醒是否开启了「到期自动执行」。稍后再次提醒、提前提醒不重复自动执行。
+    pub action_auto: bool,
+    /// 到期自动执行的结果：Some(Ok) 已自动执行成功，Some(Err) 失败；None 未自动执行。
+    pub action_auto_result: Option<Result<String, String>>,
     /// 命令行 / MCP 当场弹出的提醒，背后没有一条已保存的提醒。
     /// 稍后提醒会另存一条延迟提醒，而不是去改一条不存在的记录。
     pub instant: bool,
@@ -612,6 +616,9 @@ fn notice_from(reminder: &Reminder, hit: &DueHit, now: chrono::DateTime<Local>) 
         urgent: reminder.priority.breaks_dnd(),
         snooze_left: reminder.snooze_remaining(),
         action: reminder.action.clone(),
+        // 稍后到点只是同一次触发的再次提醒：动作已在首次到期处理过，不重复自动执行。
+        action_auto: reminder.action_auto && !hit.snooze,
+        action_auto_result: None,
         instant: false,
     }
 }
@@ -640,6 +647,9 @@ fn early_notice_from(reminder: &Reminder, hit: &EarlyHit, now: chrono::DateTime<
         urgent: reminder.priority.breaks_dnd(),
         snooze_left: reminder.snooze_remaining(),
         action: reminder.action.clone(),
+        // 提前提醒不是真正的到期：只给手动按钮，不自动执行。
+        action_auto: false,
+        action_auto_result: None,
         instant: false,
     }
 }
@@ -802,5 +812,46 @@ mod tests {
         );
         assert!(!clock.due(), "备份完应重新计时");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 「到期自动执行」只在这条提醒真正到期时生效：稍后到点再次弹出和提前提醒都不重复跑。
+    #[test]
+    fn auto_action_only_applies_to_real_due_notice() {
+        let now = Local::now();
+        let mut draft = reminder_core::Draft::blank();
+        draft.title = "自动备份".into();
+        draft.minutes = "5".into();
+        draft.action_kind = "url".into();
+        draft.action_value = "https://example.com".into();
+        draft.action_auto = true;
+        let reminder = reminder_core::build_reminder(&draft, None, now, 0).unwrap();
+        let due = DueHit {
+            id: reminder.id.clone(),
+            occurrence_ms: now.timestamp_millis(),
+            missed: 0,
+            late: false,
+            snooze: false,
+        };
+        let notice = notice_from(&reminder, &due, now);
+        assert!(notice.action_auto);
+        assert!(notice.action_auto_result.is_none());
+
+        let snooze = DueHit {
+            snooze: true,
+            ..due.clone()
+        };
+        assert!(
+            !notice_from(&reminder, &snooze, now).action_auto,
+            "稍后到点只是再次提醒，不应重复自动执行"
+        );
+        let early = EarlyHit {
+            id: reminder.id.clone(),
+            occurrence_ms: now.timestamp_millis(),
+            early_minutes: 5,
+        };
+        assert!(
+            !early_notice_from(&reminder, &early, now).action_auto,
+            "提前提醒还没到点，不应自动执行"
+        );
     }
 }

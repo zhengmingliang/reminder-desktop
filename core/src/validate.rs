@@ -249,6 +249,17 @@ pub fn build_reminder_with_cap(
         }
         _ => None,
     };
+    // 没有动作时「自动执行」没有意义，落库前归一成 false，避免残留开关。
+    let action = parse_action(
+        &draft.action_kind,
+        &draft.action_value,
+        &draft.action_value,
+        &draft.action_value,
+        &draft.action_workdir,
+    )
+    .ok()
+    .flatten();
+    let action_auto = action.is_some() && draft.action_auto;
     Ok(Reminder {
         id: previous
             .map(|item| item.id.clone())
@@ -294,15 +305,8 @@ pub fn build_reminder_with_cap(
         deleted_at_ms: None,
         priority: draft.priority,
         max_snooze: parse_max_snooze(&draft.max_snooze).expect("inspect 已通过"),
-        action: parse_action(
-            &draft.action_kind,
-            &draft.action_value,
-            &draft.action_value,
-            &draft.action_value,
-            &draft.action_workdir,
-        )
-        .ok()
-        .flatten(),
+        action,
+        action_auto,
     })
 }
 
@@ -1214,5 +1218,21 @@ mod tests {
         assert!(error.errors.iter().any(|item| item.field == "form"));
         let existing = build_reminder(&draft, None, now, 0).unwrap();
         assert!(build_reminder(&draft, Some(&existing), now, REMINDER_CAP).is_ok());
+    }
+
+    /// 「到期自动执行」跟着动作走：没配动作时开关落库为 false，配了动作再往返保留。
+    #[test]
+    fn action_auto_roundtrips_and_requires_action() {
+        let now = now();
+        let mut draft = draft();
+        draft.action_auto = true;
+        let no_action = build_reminder(&draft, None, now, 0).unwrap();
+        assert!(!no_action.action_auto, "没有动作时自动执行开关不应落库");
+
+        draft.action_kind = "url".into();
+        draft.action_value = "https://example.com".into();
+        let with_action = build_reminder(&draft, None, now, 0).unwrap();
+        assert!(with_action.action_auto);
+        assert!(with_action.to_draft().action_auto);
     }
 }

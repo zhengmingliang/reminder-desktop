@@ -144,8 +144,10 @@ fn action_fields_reach_form_and_popup() {
     ui.set_form_action_kind(3);
     ui.set_form_action_value("./scripts/daily.sh".into());
     ui.set_form_action_workdir("/srv/app".into());
+    ui.set_form_action_auto(true);
     assert_eq!(ui.get_form_action_kind(), 3);
     assert_eq!(ui.get_form_action_value().as_str(), "./scripts/daily.sh");
+    assert!(ui.get_form_action_auto());
     ui.set_action_error("工作目录不存在或不是目录：/nope".into());
     assert!(ui.get_action_error().contains("工作目录"));
 
