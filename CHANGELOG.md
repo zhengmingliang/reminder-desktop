@@ -3,7 +3,7 @@
 本文件记录每个版本对用户可见的变化。版本号以 `core/Cargo.toml` 为准（`app/Cargo.toml` 必须同步，
 `cargo test -p reminder-core` 里有一条测试会拦住只改一边的情况）。
 
-## 未发布
+## v1.1.1
 
 ### 新增
 

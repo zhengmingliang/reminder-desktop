@@ -27,7 +27,7 @@ Slint 的 `HorizontalLayout` 交叉轴默认是**顶端对齐**（`solve_box_lay
 
 ### 历史记录模块（新增）
 
-详见 CHANGELOG「未发布」。要点：
+详见 CHANGELOG「v1.1.1」。要点：
 
 - `core/src/history.rs`：追加式事件日志，`history.json` 与提醒本体分文件，
   原子写盘、上限 2000 条、损坏当空、版本过新忽略，任何情况下不连累提醒数据。
