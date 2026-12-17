@@ -162,7 +162,7 @@ GitHub Actions 工作流：
   - macOS：`reminder-desktop-<版本>-macos-x86_64.dmg` / `-macos-aarch64.dmg`
   - Linux：`reminder-desktop_<版本>_amd64.deb` / `reminder-desktop_<版本>_arm64.deb`
 
-  补打历史版本时填 `ref`；构建时会用触发工作流这一版的 `packaging/` 覆盖源码里较旧的打包脚本。安装包未签名：Windows 的 SmartScreen 选「仍要运行」，macOS 首次打开在「访达」里右键 → 打开。
+  补打历史版本时填 `ref`；构建时会用触发工作流这一版的 `packaging/` 覆盖源码里较旧的打包脚本。如果目标提交与触发分支之间改过 `.github/workflows/`，内置 `GITHUB_TOKEN` 没有跨工作流建标签的权限，需要在仓库 Secrets 里配一个带 `workflow` 权限的 `RELEASE_TOKEN`（PAT）。安装包未签名：Windows 的 SmartScreen 选「仍要运行」，macOS 首次打开在「访达」里右键 → 打开。
 
 和成熟企业通知产品的差距写在 `docs/enterprise-gap.md`。
 

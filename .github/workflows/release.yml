@@ -173,7 +173,10 @@ jobs:
 
       - name: Publish
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # 当前分支发版用内置 GITHUB_TOKEN 即可；补打历史版本时，目标提交与
+          # 触发提交之间隔着 .github/workflows 改动，GITHUB_TOKEN 没有 workflows
+          # 权限会 403，需要在仓库 Secrets 里配一个带 workflow 权限的 RELEASE_TOKEN。
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
         run: |
           args=(--target "${SOURCE_SHA}" --title "桌面提醒 $TAG" --notes-file notes.md)
