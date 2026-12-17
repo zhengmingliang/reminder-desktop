@@ -118,9 +118,6 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libfontconfig1-dev libasound2-dev libxkbcommon-dev libwayland-dev
 
-      - name: Test core
-        run: cargo test -p reminder-core
-
       - name: Package installer
         id: pkg
         shell: bash

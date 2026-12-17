@@ -600,9 +600,11 @@ END:VCALENDAR
     fn rrule_until_is_read_when_present() {
         assert!(rrule_until("FREQ=DAILY").is_none());
         let until = rrule_until("FREQ=DAILY;UNTIL=20261231T000000Z").expect("应能读出结束时间");
+        // UNTIL 是 UTC 时间：按 UTC 日期断言，不能换成 Local，否则西时区会少一天。
         assert_eq!(
-            crate::model::millis_to_local(until)
-                .format("%Y-%m-%d")
+            chrono::DateTime::from_timestamp_millis(until)
+                .expect("时间戳应合法")
+                .date_naive()
                 .to_string(),
             "2026-12-31"
         );
