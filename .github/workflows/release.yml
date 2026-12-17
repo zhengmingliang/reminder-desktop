@@ -100,7 +100,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cp -a .release-tooling/packaging/. packaging/
+          # 只覆盖打包脚本与 Windows 图标；packaging/lib 里是指向 Linux 本机路径的
+          # 软链接，Windows runner 上没有创建软链接的权限，不能整目录 cp -a。
+          mkdir -p packaging/icons
+          cp .release-tooling/packaging/*.sh packaging/
+          cp .release-tooling/packaging/*.nsi packaging/
+          cp .release-tooling/packaging/icons/icon.ico packaging/icons/
           rm -rf .release-tooling
 
       - uses: dtolnay/rust-toolchain@stable
