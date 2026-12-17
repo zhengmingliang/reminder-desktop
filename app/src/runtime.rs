@@ -138,13 +138,19 @@ fn audio_loop(
     outcome: mpsc::Sender<bool>,
     log: Arc<Logger>,
 ) {
-    // 设备按需探测：上次的 stream 一旦失败就丢掉，下次播放重新 try_default()。
-    // 这样中途插耳机、切换默认声卡、从休眠恢复之后都能自己恢复，不用重启程序。
-    let mut output: Option<(OutputStream, OutputStreamHandle)> = probe();
-    let _ = ready.send(match output {
+    // 启动时探测一次，只为把「一开始就没有声卡」尽早记进日志；探测完立刻释放。
+    // 绝不能把这个流留着——常驻的空闲输出流会在 PipeWire 里留下一个一直
+    // running、持续刷 xrun 的 playback 节点，还会挡住声卡进入省电。
+    let startup = probe();
+    let _ = ready.send(match startup {
         Some(_) => Ok(()),
         None => Err("没有可用的音频输出设备".into()),
     });
+    drop(startup);
+
+    // 设备按需探测、用完即还：每次响铃现开现关（见循环末尾），中途插耳机、
+    // 切换默认声卡、从休眠恢复之后都能自己恢复，不用重启程序。
+    let mut output: Option<(OutputStream, OutputStreamHandle)> = None;
 
     while let Ok(bytes) = rx.recv() {
         let mut attempt = 0usize;
@@ -190,6 +196,8 @@ fn audio_loop(
             log.log("INFO", &format!("铃声在重试 {attempt} 次后播放成功"));
         }
         let _ = outcome.send(played);
+        // 响完了，把输出设备还给系统：空闲时不再占用，PipeWire 里的节点随之消失。
+        output = None;
     }
 }
 
@@ -207,7 +215,9 @@ fn play_once(handle: &OutputStreamHandle, bytes: &[u8]) -> Result<(), String> {
         .map_err(|error| format!("无法解码铃声：{error}"))?;
     let sink = Sink::try_new(handle).map_err(|error| format!("无法创建播放通道：{error}"))?;
     sink.append(source);
-    sink.detach();
+    // 等这条铃声真正放完再返回，调用方好把输出设备还回去。这里不能用 detach：
+    // detach 会让流脱离本函数继续活着，正是它把设备常年占住、空闲时也一直刷错误。
+    sink.sleep_until_end();
     Ok(())
 }
 

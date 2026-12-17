@@ -59,6 +59,10 @@ pub struct TrayMenuAnchor {
 const ICON: u16 = 22;
 const MIN_ICON: u16 = 16;
 const DOCK_TIMEOUT: Duration = Duration::from_secs(3);
+/// 停靠前先挪到所有屏幕外面。坐标是 i16，-10000 落在正常多屏布局之外。
+/// 窗口管理器一旦把这个窗口收成普通窗口，标题用的就是悬浮提示
+/// 「桌面提醒 · 后台运行中」，桌面上就会一直挂着一个缩小的弹窗。
+const ICON_PARKED_XY: i16 = -10_000;
 
 fn dock_request(icon: u32, tray: u32, opcode: u32) -> ClientMessageEvent {
     ClientMessageEvent {
@@ -112,6 +116,8 @@ fn is_icon_reparent(
     window: u32,
     root: u32,
 ) -> bool {
+    // 只在图标窗口带 override_redirect 时成立：窗口管理器不会先把它收进自己的框。
+    // 否则框的 reparent（parent 也不是根窗口）会被当成「面板已经停靠」。
     event.window == window && event.parent != root
 }
 
@@ -325,6 +331,25 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
     if tray == 0 {
         return Err("系统托盘不在".into());
     }
+    let mut icon = open_icon_window(conn, screen_num, tray)?;
+    checked(conn.map_window(icon.window))?;
+    paint(conn, &mut icon)?;
+    let opcode = intern(conn, "_NET_SYSTEM_TRAY_OPCODE")?;
+    let message = dock_request(icon.window, tray, opcode);
+    checked(conn.send_event(false, tray, EventMask::NO_EVENT, message))?;
+    conn.flush().map_err(|error| error.to_string())?;
+    Ok(icon)
+}
+
+/// 建出图标窗口，但先不映射、不向面板请求停靠。
+///
+/// 映射留给 `dock`：测试要能检查「窗口管理器不会把它当成普通窗口」，
+/// 又不能真的在桌面上闪出一个图标。
+fn open_icon_window(
+    conn: &RustConnection,
+    screen_num: usize,
+    tray: u32,
+) -> Result<IconWindow, String> {
     let bg = panel_color(conn, screen_num);
     let screen = &conn.setup().roots[screen_num];
     let visual = screen_visual(screen);
@@ -339,13 +364,18 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
         0,
     );
     let window = conn.generate_id().map_err(|error| error.to_string())?;
+    // override_redirect：窗口管理器不接管、不加框、不放进任务栏。
+    // 不设的话，映射之后、面板 reparent 之前，窗口管理器会先把它收进自己的框，
+    // 标题就是下面写的 _NET_WM_NAME。框留在桌面上，看起来就是后台运行时
+    // 一直挂着的那个小弹窗；我们还会把这次 reparent 误当成「已经停靠」。
+    // 先放在屏幕外，是为了面板领走之前那一小段时间也不在 (0,0) 闪一下。
     checked(
         conn.create_window(
             visual.depth,
             window,
             screen.root,
-            0,
-            0,
+            ICON_PARKED_XY,
+            ICON_PARKED_XY,
             ICON,
             ICON,
             0,
@@ -354,6 +384,7 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
             &CreateWindowAux::new()
                 .background_pixel(background)
                 .border_pixel(0)
+                .override_redirect(1)
                 .event_mask(
                     EventMask::EXPOSURE
                         | EventMask::BUTTON_PRESS
@@ -362,6 +393,8 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
                 ),
         ),
     )?;
+    // 万一某个窗口管理器仍然看见它，也不要进任务栏、预览和窗口列表。
+    mark_not_a_normal_window(conn, window)?;
     let xembed = intern(conn, "_XEMBED_INFO")?;
     checked(conn.change_property32(PropMode::REPLACE, window, xembed, xembed, &[0, 1]))?;
     let utf8 = intern(conn, "UTF8_STRING")?;
@@ -384,8 +417,7 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
     set_net_wm_name(conn, window, "桌面提醒 · 后台运行中")?;
     let gc = conn.generate_id().map_err(|error| error.to_string())?;
     checked(conn.create_gc(gc, window, &CreateGCAux::new()))?;
-    checked(conn.map_window(window))?;
-    let mut icon = IconWindow {
+    Ok(IconWindow {
         window,
         tray,
         gc,
@@ -402,13 +434,7 @@ fn dock(conn: &RustConnection, screen_num: usize) -> Result<IconWindow, String> 
         blue: visual.blue,
         bg,
         badge: false,
-    };
-    paint(conn, &mut icon)?;
-    let opcode = intern(conn, "_NET_SYSTEM_TRAY_OPCODE")?;
-    let message = dock_request(window, tray, opcode);
-    checked(conn.send_event(false, tray, EventMask::NO_EVENT, message))?;
-    conn.flush().map_err(|error| error.to_string())?;
-    Ok(icon)
+    })
 }
 
 fn screen_visual(screen: &x11rb::protocol::xproto::Screen) -> TrayVisual {
@@ -899,6 +925,27 @@ fn channel(value: u8, mask: u32) -> u32 {
     (u32::from(value) * (mask >> mask.trailing_zeros()).min(255) / 255) << mask.trailing_zeros()
 }
 
+/// 标明这不是普通窗口：不进任务栏、不进工作区预览。
+///
+/// 类型用 UTILITY 而不是 DOCK。DOCK 会被一部分窗口管理器当成面板拉回屏幕里，
+/// 正好抵消「先放在屏幕外」；UTILITY 只是「不要当普通窗口展示」。
+fn mark_not_a_normal_window(conn: &RustConnection, window: u32) -> Result<(), String> {
+    let kind = intern(conn, "_NET_WM_WINDOW_TYPE")?;
+    let utility = intern(conn, "_NET_WM_WINDOW_TYPE_UTILITY")?;
+    checked(conn.change_property32(PropMode::REPLACE, window, kind, AtomEnum::ATOM, &[utility]))?;
+    let state = intern(conn, "_NET_WM_STATE")?;
+    let skip_taskbar = intern(conn, "_NET_WM_STATE_SKIP_TASKBAR")?;
+    let skip_pager = intern(conn, "_NET_WM_STATE_SKIP_PAGER")?;
+    checked(conn.change_property32(
+        PropMode::REPLACE,
+        window,
+        state,
+        AtomEnum::ATOM,
+        &[skip_taskbar, skip_pager],
+    ))?;
+    Ok(())
+}
+
 /// 面板把 _NET_WM_NAME 当托盘悬停提示，用 UTF8_STRING 写中文。
 fn set_net_wm_name(conn: &RustConnection, window: u32, text: &str) -> Result<(), String> {
     let name = intern(conn, "_NET_WM_NAME")?;
@@ -928,11 +975,12 @@ fn intern(conn: &RustConnection, name: &str) -> Result<u32, String> {
 mod tests {
     use super::{
         anchor_on_monitor, bell_image, bell_shape, confirm_docked_icon, dock, dock_request,
-        free_pixmap, is_icon_reparent, monitor_scale_milli, paint, tile_shape, tray_menu_origin,
-        usable_icon_size, TrayMenuAnchor, MENU_H, MENU_W,
+        free_pixmap, intern, is_icon_reparent, monitor_scale_milli, open_icon_window, paint,
+        tile_shape, tray_menu_origin, usable_icon_size, TrayMenuAnchor, ICON, ICON_PARKED_XY,
+        MENU_H, MENU_W,
     };
     use x11rb::connection::Connection;
-    use x11rb::protocol::xproto::{ConnectionExt, ImageFormat, ReparentNotifyEvent};
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt, ImageFormat, ReparentNotifyEvent};
     use x11rb::protocol::Event;
     use x11rb::rust_connection::RustConnection;
 
@@ -956,6 +1004,74 @@ mod tests {
         assert!(usable_icon_size(16, 16));
         assert!(!usable_icon_size(15, 27));
         assert!(!usable_icon_size(22, 1));
+    }
+
+    /// 图标窗口在被面板领走之前不能成为普通窗口，否则桌面上会一直挂着
+    /// 标题为「桌面提醒 · 后台运行中」的小弹窗。
+    #[test]
+    fn tray_icon_is_not_a_normal_window() {
+        let Ok((conn, screen_num)) = RustConnection::connect(None) else {
+            eprintln!("没有 X 显示，跳过");
+            return;
+        };
+        // 不映射、不请求停靠，避免测试时在桌面上闪一下。tray 编号这里用不到。
+        let icon = match open_icon_window(&conn, screen_num, 1) {
+            Ok(icon) => icon,
+            Err(error) => {
+                eprintln!("建不出图标窗口，跳过：{error}");
+                return;
+            }
+        };
+        let root = conn.setup().roots[screen_num].root;
+        // 映射之后窗口管理器仍不该把它收进自己的框。收了的话，父窗口就不再是根窗口，
+        // 桌面上就会留下标题为悬浮提示的那个小弹窗。
+        conn.map_window(icon.window).unwrap().check().unwrap();
+        conn.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let parent = conn
+            .query_tree(icon.window)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .parent;
+        let attrs = conn
+            .get_window_attributes(icon.window)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let geom = conn.get_geometry(icon.window).unwrap().reply().unwrap();
+        let kind = intern(&conn, "_NET_WM_WINDOW_TYPE").unwrap();
+        let utility = intern(&conn, "_NET_WM_WINDOW_TYPE_UTILITY").unwrap();
+        let state = intern(&conn, "_NET_WM_STATE").unwrap();
+        let skip_taskbar = intern(&conn, "_NET_WM_STATE_SKIP_TASKBAR").unwrap();
+        let skip_pager = intern(&conn, "_NET_WM_STATE_SKIP_PAGER").unwrap();
+        let types: Vec<u32> = conn
+            .get_property(false, icon.window, kind, AtomEnum::ANY, 0, 4)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .collect();
+        let states: Vec<u32> = conn
+            .get_property(false, icon.window, state, AtomEnum::ANY, 0, 4)
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .unwrap()
+            .collect();
+        let _ = conn.free_gc(icon.gc);
+        free_pixmap(&conn, &icon);
+        let _ = conn.destroy_window(icon.window);
+        let _ = conn.flush();
+        assert_eq!(parent, root, "窗口管理器把托盘图标收成了普通窗口");
+        assert!(attrs.override_redirect);
+        assert_eq!((geom.x, geom.y), (ICON_PARKED_XY, ICON_PARKED_XY));
+        assert_eq!((geom.width, geom.height), (ICON, ICON));
+        assert_eq!(types, vec![utility]);
+        assert!(states.contains(&skip_taskbar), "states {states:?}");
+        assert!(states.contains(&skip_pager), "states {states:?}");
     }
 
     #[test]
