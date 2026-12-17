@@ -16,7 +16,17 @@ if [[ -z "$version" ]]; then
     exit 1
 fi
 
-name="reminder-desktop-${version}-windows-x86_64-setup"
+host_arch="${PROCESSOR_ARCHITECTURE:-$(uname -m)}"
+case "$host_arch" in
+    AMD64|x86_64|amd64) win_arch=x86_64 ;;
+    ARM64|arm64|aarch64) win_arch=aarch64 ;;
+    *)
+        echo "不支持的架构:$host_arch" >&2
+        exit 1
+        ;;
+esac
+
+name="reminder-desktop-${version}-windows-${win_arch}-setup"
 installer="$root/dist/${name}.exe"
 checksum="$installer.sha256"
 

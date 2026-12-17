@@ -1,12 +1,16 @@
 name: Release
 
-# 手动触发,直接对当前分支打出 Windows / macOS / Linux 的安装包,
-# 并创建对应的 GitHub Release(自动建 vX.Y.Z 标签,指向触发时的提交)。
+# 手动触发，对指定源码 ref 打出 Windows / macOS / Linux（x86_64 + arm64）安装包，
+# 并创建对应的 GitHub Release（自动建 vX.Y.Z 标签，指向该源码提交）。
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号,例如 1.1.0。留空则取 app/Cargo.toml 里的 version"
+        description: "版本号，例如 1.1.1。留空则取待打包 ref 里 app/Cargo.toml 的 version"
+        required: false
+        type: string
+      ref:
+        description: "要打包的源码 ref（分支 / 标签 / 提交）。留空则用触发工作流的分支"
         required: false
         type: string
 
@@ -20,8 +24,11 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
       tag: ${{ steps.v.outputs.tag }}
+      sha: ${{ steps.v.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
 
       - name: Resolve version
         id: v
@@ -39,25 +46,62 @@ jobs:
           fi
           tag="v$version"
           if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null 2>&1; then
-              echo "标签 $tag 已经存在。请先递增 app/Cargo.toml 里的 version,或删掉旧标签。" >&2
+              echo "标签 $tag 已经存在。请先递增 app/Cargo.toml 里的 version，或删掉旧标签。" >&2
               exit 1
           fi
+          sha=$(git rev-parse HEAD)
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "tag=$tag" >>"$GITHUB_OUTPUT"
-          echo "发布 $tag"
+          echo "sha=$sha" >>"$GITHUB_OUTPUT"
+          echo "发布 $tag → $sha"
 
-  installers:
-    name: ${{ matrix.os }}
+  packages:
+    name: ${{ matrix.target }}
     needs: prepare
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - target: linux-x86_64
+            runner: ubuntu-22.04
+            os: linux
+          - target: linux-aarch64
+            runner: ubuntu-22.04-arm
+            os: linux
+          - target: macos-x86_64
+            runner: macos-15-intel
+            os: macos
+          - target: macos-aarch64
+            runner: macos-15
+            os: macos
+          - target: windows-x86_64
+            runner: windows-2022
+            os: windows
+          - target: windows-aarch64
+            runner: windows-11-arm
+            os: windows
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+
+      # 补打历史版本时，源码 ref 里的打包脚本可能比较旧：统一用触发工作流这一版
+      # 的 packaging/ 覆盖，安装包脚本与产物命名始终是最新的。
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tooling
+          sparse-checkout: packaging
+
+      - name: Overlay packaging scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp -a .release-tooling/packaging/. packaging/
+          rm -rf .release-tooling
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -76,19 +120,19 @@ jobs:
         id: pkg
         shell: bash
         run: |
-          case "$RUNNER_OS" in
-              Linux)   ./packaging/linux-deb.sh "$VERSION" ;;
-              macOS)   ./packaging/macos-dmg.sh "$VERSION" ;;
-              Windows) ./packaging/windows-installer.sh "$VERSION" ;;
+          case "${{ matrix.os }}" in
+              linux)   ./packaging/linux-deb.sh "$VERSION" ;;
+              macos)   ./packaging/macos-dmg.sh "$VERSION" ;;
+              windows) ./packaging/windows-installer.sh "$VERSION" ;;
               *)
-                  echo "不支持的系统:$RUNNER_OS" >&2
+                  echo "不支持的系统:${{ matrix.os }}" >&2
                   exit 1
                   ;;
           esac
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.pkg.outputs.label }}
+          name: ${{ matrix.target }}
           path: |
             ${{ steps.pkg.outputs.archive }}
             ${{ steps.pkg.outputs.sha }}
@@ -96,13 +140,14 @@ jobs:
 
   release:
     name: GitHub Release
-    needs: [prepare, installers]
+    needs: [prepare, packages]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
+      SOURCE_SHA: ${{ needs.prepare.outputs.sha }}
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -112,11 +157,11 @@ jobs:
       - name: Release notes
         run: |
           cat >notes.md <<EOF
-          桌面提醒 $TAG 安装包,未签名。
+          桌面提醒 $TAG 安装包，未签名。
 
-          - **Windows**:\`*-windows-x86_64-setup.exe\` 安装程序,装到用户目录,不需要管理员权限。SmartScreen 提示时点「仍要运行」。
-          - **macOS**:\`*-macos-aarch64.dmg\`,打开后把「桌面提醒」拖进 Applications。未公证,首次打开在「访达」里右键 → 打开;或执行 \`xattr -d com.apple.quarantine /Applications/桌面提醒.app\`。
-          - **Linux**:\`reminder-desktop_*_amd64.deb\`,用 \`sudo apt install ./reminder-desktop_*_amd64.deb\` 安装,依赖会自动补齐。
+          - **Windows**：\`reminder-desktop-<版本>-windows-x86_64-setup.exe\` / \`reminder-desktop-<版本>-windows-aarch64-setup.exe\`，NSIS 安装程序，装到用户目录，不需要管理员权限。SmartScreen 提示时点「仍要运行」。
+          - **macOS**：\`reminder-desktop-<版本>-macos-x86_64.dmg\` / \`reminder-desktop-<版本>-macos-aarch64.dmg\`，打开后把「桌面提醒」拖进 Applications。未公证，首次打开在「访达」里右键 → 打开；或执行 \`xattr -d com.apple.quarantine /Applications/桌面提醒.app\`。
+          - **Linux**：\`reminder-desktop_<版本>_amd64.deb\` / \`reminder-desktop_<版本>_arm64.deb\`，用 \`sudo apt install ./<文件名>\` 安装，依赖会自动补齐。
 
           每个安装包旁边是同名的 \`.sha256\` 校验文件。
           EOF
@@ -125,7 +170,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          args=(--target "${GITHUB_SHA}" --title "桌面提醒 $TAG" --notes-file notes.md)
+          args=(--target "${SOURCE_SHA}" --title "桌面提醒 $TAG" --notes-file notes.md)
           if [[ "$VERSION" == *-* ]]; then
               args+=(--prerelease)
           fi

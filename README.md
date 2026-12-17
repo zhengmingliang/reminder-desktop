@@ -144,10 +144,25 @@ cargo build --release -p reminder-desktop
 
 Linux 运行时需要 `libfontconfig`、`libasound`、`libxkbcommon`、`libxcb`。编译时如果没有 `fontconfig.pc`，本目录的 `.cargo/config.toml` 会使用 `packaging/pkgconfig/fontconfig.pc`。有开发包时也可以直接安装 `libfontconfig1-dev`。
 
-### 打包分发
+### 打包与发布
+
+本机打包脚本：
 
 - `packaging/package.sh`：压缩包（Linux / macOS 出 `.tar.gz`，Windows 出 `.zip`），带 sha256；给了 macOS / Windows 签名凭据就顺手签名公证
 - `packaging/deb.sh`：Debian / Ubuntu 的 `.deb` 安装包（二进制 + 桌面入口 + 图标落到 `/usr/share`）。依赖只声明直接链接的 `libasound2 / libc6 / libfontconfig1 / libfreetype6`，其余由 apt 沿依赖闭包装上；脚本会用 ldd 断言清单与二进制一致，新增动态库时会拒绝打包。产出未签名包，签名需要维护者的 GPG 密钥（`debsign`），不在脚本范围内
+- `packaging/linux-deb.sh`：带版本号参数的 `.deb` 打包脚本，供 Release 工作流使用
+- `packaging/macos-dmg.sh`：macOS `.dmg`（仅 macOS 本机；图标由 `app/assets/icon-128.png` 生成）
+- `packaging/windows-installer.sh`：Windows NSIS 安装程序（仅 Windows 的 Git Bash；装到用户目录，不需要管理员权限）
+
+GitHub Actions 工作流：
+
+- **Package**（`package.yml`）：推送 `v*` 标签或手动运行，打 Linux x86_64、macOS arm64、Windows x86_64 三个压缩包，标签推送时挂到对应 Release
+- **Release**（`release.yml`）：手动运行，填写版本号（留空取 `app/Cargo.toml`）与可选的源码 `ref`（分支 / 标签 / 提交，留空取触发工作流的分支）。并行构建六个平台的安装包并创建 GitHub Release，自动建 `vX.Y.Z` 标签指向源码提交：
+  - Windows：`reminder-desktop-<版本>-windows-x86_64-setup.exe` / `-windows-aarch64-setup.exe`
+  - macOS：`reminder-desktop-<版本>-macos-x86_64.dmg` / `-macos-aarch64.dmg`
+  - Linux：`reminder-desktop_<版本>_amd64.deb` / `reminder-desktop_<版本>_arm64.deb`
+
+  补打历史版本时填 `ref`；构建时会用触发工作流这一版的 `packaging/` 覆盖源码里较旧的打包脚本。安装包未签名：Windows 的 SmartScreen 选「仍要运行」，macOS 首次打开在「访达」里右键 → 打开。
 
 和成熟企业通知产品的差距写在 `docs/enterprise-gap.md`。
 
@@ -191,27 +206,3 @@ Windows：配置 `WINDOWS_CERT_PFX_BASE64`（.pfx 的 Base64）与 `WINDOWS_CERT
 - 程序没开的时候错过的周期，重新打开后合并成一条弹窗，并写明错过了多少次；睡眠唤醒、改系统时间、换时区后同样在 5 秒内补发
 
 开发自检：`reminder-desktop --check` 不打开窗口，做一遍自检就退出。`--smoke` 打开窗口后马上退出。`--after-update` 是更新替换流程内部用的（旧进程拉起新进程时多等一会儿再判断有没有别的实例），一般不用手动传。
-
-## 打包
-
-在项目根目录执行：
-
-```bash
-./packaging/package.sh
-```
-
-脚本会做 release 构建、跑一遍 `--check`，再把单个程序放进 `dist/`。Linux 和 macOS 是 `.tar.gz`，Windows 是 `.zip`。包没有签名，也没有安装向导。
-
-推送 `v*` 标签，或在 GitHub Actions 里手动运行 Package，会打出三个包：Linux x86_64、macOS Apple 芯片（aarch64）、Windows x86_64。标签推送还会把这些包挂到对应的 GitHub Release。
-
-### 安装包和发布
-
-在 GitHub Actions 里手动运行 **Release**，可以直接对当前分支打出各平台的安装包，并创建对应的 GitHub Release（自动建 `vX.Y.Z` 标签，指向触发时的提交；标签已存在会提前报错）：
-
-- Windows：`reminder-desktop-<版本>-windows-x86_64-setup.exe`，NSIS 安装程序，装到用户目录，不需要管理员权限
-- macOS：`reminder-desktop-<版本>-macos-aarch64.dmg`，打开后把「桌面提醒」拖进 Applications
-- Linux：`reminder-desktop_<版本>_amd64.deb`，`sudo apt install ./reminder-desktop_<版本>_amd64.deb` 安装，依赖自动补齐
-
-版本号可以在运行时填，留空则取 `app/Cargo.toml` 里的 `version`（发新版前先递增它）。三个打包脚本也可以在本机单独跑：`packaging/linux-deb.sh`、`packaging/macos-dmg.sh`（仅 macOS）、`packaging/windows-installer.sh`（仅 Windows 的 Git Bash）。安装包没有签名：Windows 的 SmartScreen 选「仍要运行」，macOS 首次打开在「访达」里右键 → 打开。
-
-macOS 的 `.icns` 图标由 `app/assets/icon-128.png` 缩放生成，换成 1024x1024 的源图会更清晰。
